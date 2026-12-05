@@ -42,6 +42,8 @@ export type SetupDeps = {
   speed?: SpeedDeps
   /** Parakeet for the languages it covers (asr/parakeet.ts); left out: whisper only, as before it existed */
   parakeet?: ParakeetDeps
+  /** remote models (remote.ts): what is installed, with nothing to download or time; undefined: local models as usual */
+  remote?: () => Installed | undefined
 }
 
 export type ParakeetDeps = {
@@ -305,6 +307,13 @@ export class SetupController {
   }
 
   private async run() {
+    const remote = this.deps.remote?.()
+    if (remote) {
+      this.paths = remote
+      this.set({ phase: 'ready', fraction: 1 })
+      for (const l of [...this.notesListeners, ...this.embedListeners]) { try { l() } catch (e) { console.error('model listener failed', e) } }
+      return
+    }
     this.set({ phase: 'checking', fraction: 0 })
     try {
       const [hw, catalog] = await Promise.all([this.deps.getHardware(), this.deps.getCatalog()])

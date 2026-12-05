@@ -51,7 +51,7 @@ import { createTray, linuxTrayHost } from './tray'
 import { trayWindowEnd } from './trayMenu'
 import { asrFor, SetupController } from './setup'
 import { fakeMeasure, fakeParakeetMeasure, fakeParakeetTry, measureParakeet, measureSpeed, speedClipPath, speedStore, stopTiming } from './asr/speedCheck'
-import { killStale, parakeetServerPath, vadModelPath, whisperServerPath } from './asr/server'
+import { killStale, parakeetServerPath, vadModelPath, whisperServerPath, type WhisperServer } from './asr/server'
 import { asrKillSwitch, needsWhisper } from './asr/parakeet'
 import { createRereads } from './asr/reread'
 import { openStore, type Store } from './store'
@@ -91,6 +91,7 @@ import { createQueue, isSmallMac, notesMemory } from './notes/queue'
 import type { ContextChip } from '../shared/askContext'
 import { Library } from './library/store'
 import { createEmbedder } from './library/embedder'
+import { remoteConfig, remoteInstalled, remoteSpeechServer, RemoteEngine, remoteQueryText, remoteDocText } from './remote'
 import { createIndexer } from './library/indexer'
 import { betaOn } from '../shared/beta'
 import { agentEnabled } from './library/agent'
@@ -250,6 +251,7 @@ function createSetup(): SetupController {
   console.info(`MODELS dir=${modelsDir}`)
   return new SetupController({
     modelsDir,
+    ...(remote ? { remote: () => remoteInstalled(remote) } : {}),
     upgradePreference: {
       load: () => loadSettings(join(userDataDir(), 'settings.json')).notesUpgradeSkipped === true,
       save: (skipped) => { updateSettings(join(userDataDir(), 'settings.json'), { notesUpgradeSkipped: skipped }) },
@@ -273,7 +275,10 @@ function createSetup(): SetupController {
   })
 }
 /** why Parakeet is not used: the kill switch (YOGURT_ASR=whisper, or "asr": "whisper" in settings.json), or a build without parakeet-server */
-const parakeetOff = (): string | null => asrKillSwitch(process.env, loadSettings(join(userDataDir(), 'settings.json')))
+/** remote models (remote.ts), read once at start: a change in settings.json takes a restart. Never in fake mode. */
+const remote = isFake() ? undefined : remoteConfig(loadSettings(join(userDataDir(), 'settings.json')))
+if (remote) console.info(`MODELS remote ${remote.url}: notes ${remote.notes}, embeddings ${remote.embed}, speech ${remote.speech}`)
+const parakeetOff = (): string | null => remote ? 'speech is read by the remote server' : asrKillSwitch(process.env, loadSettings(join(userDataDir(), 'settings.json')))
   ?? (isFake() || existsSync(parakeetServerPath()) ? null : 'parakeet-server is not in this build')
 /**
  * The bigger whisper is wanted next to Parakeet: a meeting was in a language Parakeet doesn't cover, or the spoken
@@ -839,6 +844,7 @@ app.whenReady().then(() => {
     refresh: (id) => { win?.webContents.send('transcript:speakers', id); sendWidgetTranscript('transcript:speakers', id) },
     sendPartial: (part) => { win?.webContents.send('transcript:partial', part); sendWidgetTranscript('transcript:partial', part) },
     warn: (code) => tell({ t: 'warn', code }), pidFile: join(userDataDir(), 'whisper-server.pid'),
+    ...(remote ? { server: () => remoteSpeechServer(remote) as unknown as WhisperServer } : {}),
     // whisper-server went down mid-meeting (#127): the rest is read from the saved recording once the transcript is settled
     queued: () => { void savedTranscriptions.pump() },
     // the mic without the other side's echo is kept beside the recording, for listening back (#166)
@@ -890,7 +896,7 @@ app.whenReady().then(() => {
   // Windows and Linux: a CUDA build that won't start finds no card; Vulkan is tried next, and kept when it finds one (#32)
   const saved = loadSettings(settingsFile)
   const backends = backendOrder(process.platform, process.env, saved.notesGpuBackend)
-  const engine = isFake() ? new FakeEngine() : new UtilityEngine(join(__dirname, 'engine.js'), {
+  const engine = isFake() ? new FakeEngine() : remote ? new RemoteEngine(remote) : new UtilityEngine(join(__dirname, 'engine.js'), {
     gpuFallback: process.platform !== 'darwin', cpuCrashes: process.platform === 'linux' && !shim, ...(shim ? { preload: shim } : {}),
     backends, onBackend: (b) => { console.info('NOTES', `graphics found with ${b === 'auto' ? 'the default build' : b}; kept for next time`); updateSettings(settingsFile, { notesGpuBackend: b === 'vulkan' ? b : undefined }) },
     // the card ran out of memory (#165): fewer layers from the next launch on, too
@@ -903,10 +909,11 @@ app.whenReady().then(() => {
   // fake mode: the fixed Mac (a bigger one) unless a test asks for a 16 GB one
   const smallMac = isFake() ? process.env.YOGURT_FAKE_SMALL_MAC === '1' : isSmallMac(os.totalmem())
   const memory = notesMemory(smallMac)
-  const model = createNotesModel({ engine, modelPath: () => setup.notesPath(), onLoaded: path => setup.notesModelLoaded(path), contextSize: memory.contextSize, ...(memory.releaseSpeech ? { beforeLoad: releaseIdleSpeech } : {}) })
+  const model = createNotesModel({ engine, modelPath: () => setup.notesPath(), onLoaded: path => setup.notesModelLoaded(path), contextSize: remote ? remote.contextSize : memory.contextSize, ...(memory.releaseSpeech ? { beforeLoad: releaseIdleSpeech } : {}) })
   // first run: the notes model lands after recording already works; jobs wait in the queue for it
   // the embedding model (meaning search across meetings) runs in the same worker and is let go with the notes model
-  const embedder = createEmbedder({ engine, modelPath: () => setup.installed()?.embed, id: bundledCatalog.embedding.id, dims: bundledCatalog.embedding.dims })
+  const embedder = createEmbedder({ engine, modelPath: () => setup.installed()?.embed,
+    ...(remote ? { id: remote.embed, dims: remote.embedDims, prompts: { query: remoteQueryText, doc: remoteDocText } } : { id: bundledCatalog.embedding.id, dims: bundledCatalog.embedding.dims }) })
   const queue = createQueue({ recording: () => !!activeMeeting(), smallMac, idleMs: memory.idleMs, backlogMs: transcriptionBacklogMs, onIdle: async () => { await Promise.all([model.unload().catch(e => console.error('letting the notes model go failed', e)), embedder.unload()]) }, modelReady: () => !!setup.notesPath() })
   // set once the voice model exists, further down
   let voiceActivity: (() => { file: string; inUse: boolean; fraction?: number } | undefined) | undefined

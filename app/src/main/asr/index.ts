@@ -1,3 +1,4 @@
+import type { RemoteConfig } from '../remote'
 import {previousSpeaker} from '../../shared/transcriptReplacement'
 import { AUDIO_SPEAKER } from '../../shared/audioUpload'
 import { onCaptureStart, recordingFinished, recordingPaused, type TranscribeWarn, type Track } from '../capture'
@@ -164,6 +165,9 @@ let queuedListener: ((id: string) => void) | undefined
 /** whisper-server left the graphics card during a meeting (Windows and Linux) */
 let gpuOffListener: (() => void) | undefined
 export function onWhisperGpuOff(cb: () => void) { gpuOffListener = cb }
+
+/** remote.ts's stand-in for whisper-server: requests go to the remote server's /audio/transcriptions */
+const remoteOf = (srv: WhisperServer): RemoteConfig | undefined => (srv as WhisperServer & { remote?: RemoteConfig }).remote
 
 /** One whisper-server while meetings need it: started (warmed up) when one starts, let go a while after the last */
 /** keepCpu: the speed check found the processor faster than the graphics here: whisper never tries the graphics */
@@ -384,7 +388,7 @@ export function hookTranscription(p: {
           },
           onUncovered: (language: string) => { try { p.uncovered?.(language) } catch (e) { console.error('noting a language Parakeet does not cover failed', e) } },
         }
-        transcribe = createTranscriber({ ...(parakeet ? { parakeet } : {}), url: () => url(srv), recover: (reason, used) => recoverer(srv, { slow: tooSlow, gaveUp })(reason, used),
+        transcribe = createTranscriber({ ...(parakeet ? { parakeet } : {}), ...(remoteOf(srv) ? { remote: remoteOf(srv) } : {}), url: () => url(srv), recover: (reason, used) => recoverer(srv, { slow: tooSlow, gaveUp })(reason, used),
           // a saved recording has no hurry: on the processor a request may take 10 times its audio
           timeoutMs: (n) => (later && srv.cpuOnly ? Math.max(srv.timeoutMs(n), Math.round((n / 16) * 10)) : srv.timeoutMs(n)),
           onTimed: (n, ms, used) => { srv.timed(n, ms, used); tooSlow() },

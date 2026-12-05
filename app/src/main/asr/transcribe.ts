@@ -1,3 +1,4 @@
+import { remoteTranscription, type RemoteConfig } from '../remote'
 import type { Segment } from '../store'
 import type { Track } from '../capture'
 import type { Chunk } from './chunker'
@@ -76,6 +77,8 @@ export type Target = {
   timeoutMs?: number | ((samples: number) => number)
   /** a careful (not partial) request to the server at `used` finished, after ms: how fast it reads */
   onTimed?: (samples: number, ms: number, used?: string) => void
+  /** an OpenAI-compatible server reads it (remote.ts): /audio/transcriptions instead of /inference */
+  remote?: RemoteConfig
 }
 
 type Opts = Target & {
@@ -148,7 +151,9 @@ async function post(t: Target, samples: Float32Array, fields: Record<string, str
     for (const [k, v] of Object.entries(fields)) form.set(k, v)
     used = await t.url()
     const ms = typeof t.timeoutMs === 'function' ? t.timeoutMs(samples.length) : t.timeoutMs ?? requestTimeoutMs(samples.length)
-    return fetchFn(`${used}/inference`, { method: 'POST', body: form, signal: o.signal ? AbortSignal.any([o.signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms) })
+    const signal = o.signal ? AbortSignal.any([o.signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms)
+    if (t.remote) return remoteTranscription(t.remote, form.get('file') as Blob, fields, { signal, fetchFn })
+    return fetchFn(`${used}/inference`, { method: 'POST', body: form, signal })
   }
   let res: Response | undefined
   let t0 = 0
