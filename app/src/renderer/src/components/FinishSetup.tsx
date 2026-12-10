@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Ellipsis, SlidersHorizontal, X } from './Icons'
+import { Ellipsis, X } from './Icons'
 import { Menu } from '@base-ui/react/menu'
 import type { MissingPermission } from '../../../shared/types'
 import { finishSetupReason, permissionCopy } from '../permissionCopy'
@@ -104,14 +104,12 @@ export function FinishSetup({ onOpenChange }: { onOpenChange?: (open: boolean) =
     return () => { el.close(); window.removeEventListener('resize', position); document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', key) }
   }, [open, !!items.length, close])
   if (!items.length) return null
-  const essential = items.some(item => item.essential)
-  const title = essential ? t('Finish setup') : t('Optional setup')
+  const title = t('Finish setup')
   return (
     <>
     <button ref={trigger} data-testid="finish-setup-open" data-sidebar="menu-button" aria-label={title} className="setup-checklist-trigger workspace-nav" aria-haspopup="dialog" aria-expanded={open}
       onClick={() => { reload(); setOpen((v) => !v) }}>
-      {essential ? <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" fill="var(--accent)" /></svg>
-        : <SlidersHorizontal size={16} aria-hidden="true" />}
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" fill="var(--accent)" /></svg>
       <span>{title}</span>
     </button>
     {open && createPortal(<dialog ref={panel} data-testid="finish-setup" aria-label={title} className="finish-setup"
@@ -135,11 +133,10 @@ export function FinishSetup({ onOpenChange }: { onOpenChange?: (open: boolean) =
         </div>
       </div>
       <ul>
-        {items.map((m, index) => {
+        {items.map((m) => {
           const c = permissionCopy(m.kind)
           return (
             <li key={m.kind} data-testid="finish-setup-item" data-kind={m.kind} data-essential={m.essential} className="finish-setup-item">
-              {!m.essential && items[index - 1]?.essential && <h3 className="col-span-2 text-xs text-muted">{t('Optional setup')}</h3>}
               <div className="finish-setup-copy"><p title={c.name}>{m.kind === 'accessibility' ? t('Accessibility') : c.name}</p>
                 <p id={`finish-setup-detail-${m.kind}`} data-testid="finish-setup-detail" className="finish-setup-detail">{finishSetupReason(m.kind)}</p>
               </div>

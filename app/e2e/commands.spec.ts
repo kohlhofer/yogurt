@@ -62,7 +62,8 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(meeting).toHaveCount(1)
       await expect(meeting).toContainText('Bo Park')
       await expect(meeting.locator('[data-folder-color=teal]')).toBeVisible()
-      await expect(meeting).toHaveAccessibleDescription(/The site goes live on Tuesday/)
+      await expect(meeting).toHaveAccessibleDescription('')
+      await expect(palette.getByTestId('search-preview')).toHaveCount(0)
       await capture('meeting')
       await input.fill('What did we decide about the launch?')
       await expect(options.first()).toHaveAttribute('id', 'search-ask')
@@ -341,30 +342,33 @@ test('command ranking controls visible order, selection and Enter alongside matc
     const results = page.getByRole('listbox', { name: 'Results' })
     const options = results.getByRole('option')
     for (const [query, expected] of [
-      ['', `search-${id}`], ['dark', `command-folder-${folder!.id}`], ['light', 'command-theme-light'],
+      ['', `search-${id}`], ['dark', 'command-theme-dark'], ['light', 'command-theme-light'],
       ['set', 'command-settings'], ['trash', 'command-trash'], ['budget review', `search-${id}`],
-      ['theme', `search-${id}`], ['mode', `search-${id}`],
+      ['theme', 'command-theme-light'], ['mode', 'command-theme-light'],
     ]) {
       await input.fill(query)
       await expect(results).toHaveAttribute('aria-busy', 'false')
-      await expect(options.first()).toHaveAttribute('id', `search-${id}`)
+      await expect(options.first()).toHaveAttribute('id', expected)
+      if (query) await expect(options.last()).toHaveAttribute('id', 'command-all-meetings')
       await expect(results.locator('[aria-selected="true"]')).toHaveAttribute('id', expected)
       await expect(input).toHaveAttribute('aria-activedescendant', expected)
       await expect(results.locator('[aria-selected="true"] kbd')).toBeVisible()
       await expect(page.getByTestId('search-result')).toHaveCount(1)
     }
-    // Clearing resets settling; equal command scores keep their original order, including folders.
+    // Commands, folders and meetings retain a single keyboard order across the fixed and scrolling sections.
     await input.fill('')
     await expect(results).toHaveAttribute('aria-busy', 'false')
     await input.fill('dark')
-    await expect(options).toHaveCount(3)
-    await expect(input).toHaveAttribute('aria-activedescendant', `command-folder-${folder!.id}`)
-    await expect(options.nth(1)).toHaveAttribute('id', `command-folder-${folder!.id}`)
-    await expect(options.nth(2)).toHaveAttribute('id', 'command-theme-dark')
-    await expect(options.first()).toHaveAttribute('id', `search-${id}`)
-    await page.keyboard.press('ArrowDown')
+    await expect(options).toHaveCount(4)
     await expect(input).toHaveAttribute('aria-activedescendant', 'command-theme-dark')
-    await page.keyboard.press('ArrowUp')
+    await expect(options.nth(1)).toHaveAttribute('id', `command-folder-${folder!.id}`)
+    await expect(options.nth(2)).toHaveAttribute('id', `search-${id}`)
+    await expect(options.last()).toHaveAttribute('id', 'command-all-meetings')
+    await page.keyboard.press('ArrowDown')
+    await expect(input).toHaveAttribute('aria-activedescendant', `command-folder-${folder!.id}`)
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowDown')
+    await expect(input).toHaveAttribute('aria-activedescendant', 'command-all-meetings')
     await page.keyboard.press('ArrowUp')
     await expect(input).toHaveAttribute('aria-activedescendant', `search-${id}`)
     await page.keyboard.press('Enter')
@@ -396,7 +400,8 @@ test('Enter during a pending search follows command ranking', async () => {
     await page.getByTestId('search-input').fill('mode')
     await page.keyboard.press('Enter')
     await expect(page.getByTestId('search')).toHaveCount(0)
-    expect(await page.evaluate(() => window.yogurt.nav.current())).toBe(`/note/${id}`)
+    expect((await page.evaluate(() => window.yogurt.settings.get())).theme).toBe('light')
+    await expect(page.getByTestId('home')).toBeVisible()
   } finally { await app.close() }
 })
 
@@ -463,7 +468,8 @@ test('selection updates the shortcut and footer, and the secondary shortcut send
     await page.keyboard.press('ArrowDown')
     await expect(settings.locator('kbd')).toHaveCount(0)
     await expect(page.locator('[data-testid^="command-settings-"]')).toHaveCount(0)
-    await expect(page.getByTestId('search-primary-hint')).toHaveText('↵Select')
+    await expect(page.getByTestId('command-all-meetings')).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByTestId('search-primary-hint')).toHaveText('↵Search')
     await expect(page.locator('[role=option] kbd')).toHaveCount(1)
     await page.keyboard.press('Meta+Enter')
     await expect(page.getByTestId('search')).toHaveCount(0)
@@ -615,13 +621,15 @@ test('typing keeps the input anchored and replaces meeting and command results t
     await page.waitForTimeout(250)
     await expect(palette.getByTestId('search-result')).toHaveCount(3)
     await expect(palette.getByTestId('command-settings')).toHaveAttribute('aria-selected', 'false')
+    await expect(palette.getByTestId('command-all-meetings')).toHaveCount(0)
     await expect(palette.getByTestId('search-result')).toHaveCount(0)
     await expect(palette.getByTestId('command-settings')).toHaveAttribute('aria-selected', 'true')
     await expect(palette.getByTestId('command-meetings')).toHaveCount(0)
     await input.fill('zzqx')
     await expect(palette.getByTestId('search-none')).toHaveText('No matches')
-    await expect(palette.getByRole('option')).toHaveCount(0)
-    await expect(palette.getByTestId('search-primary-hint')).toContainText('Ask')
+    await expect(palette.getByRole('option')).toHaveCount(1)
+    await expect(palette.getByTestId('command-all-meetings')).toHaveAttribute('aria-selected', 'true')
+    await expect(palette.getByTestId('search-primary-hint')).toContainText('Search')
     const frames = await page.evaluate(() => (window as unknown as { paletteFrames: number[] }).paletteFrames)
     expect(Math.max(...frames) - Math.min(...frames)).toBeLessThan(1)
     // Enter during a pending query uses the new command, not the retained results.
@@ -641,7 +649,7 @@ test('typing keeps the settled rows, hints and panel height between keystrokes',
     await page.keyboard.press('Meta+k')
     const panel = page.getByTestId('search'), input = panel.getByRole('combobox'), list = panel.getByRole('listbox')
     for (const [prefix, suffix, marker, label, hint] of [
-      ['uncr', 'ates', 'search-none', 'No matches', '↵Ask'],
+      ['uncr', 'ates', 'search-none', 'No matches', '↵Search'],
       ['bud', 'get', 'search-result', 'Budget review', '↵Open note'],
     ]) {
       await input.fill(prefix)

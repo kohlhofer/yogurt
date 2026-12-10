@@ -6,6 +6,8 @@ import { LOCALES, type Entry } from '../src/shared/i18n'
 import { i18nKeys } from '../scripts/i18n-keys.mjs'
 
 const keys: string[] = i18nKeys()
+// Keep the previous search and recording-indicator translations alongside their replacements.
+const retainedLabels = ['Meetings with {name}', 'Show Yogurt in the menu bar to hide the pill.', 'Show floating recording pill']
 const dir = join(__dirname, '../src/shared/locales')
 const load = (id: string): Record<string, Entry> => JSON.parse(readFileSync(join(dir, `${id}.json`), 'utf8'))
 const blanks = (s: string) => [...new Set(s.match(/\{\w+\}/g) ?? [])].sort()
@@ -188,8 +190,8 @@ describe('English', () => {
     const counted = keys.filter((k) => k.includes('{count}'))
     expect(counted.filter((k) => typeof en[k] !== 'object' || !en[k].one || !en[k].other)).toEqual([])
   })
-  it('keeps no forms for text the app no longer shows', () => {
-    expect(Object.keys(en).filter((k) => !keys.includes(k))).toEqual([])
+  it('keeps exactly the retained labels beyond the current UI strings', () => {
+    expect(Object.keys(en).filter((k) => !keys.includes(k)).sort()).toEqual(retainedLabels)
   })
 })
 
@@ -202,8 +204,8 @@ describe.each(LOCALES.filter((l) => l.id !== 'en'))('$english', ({ id }) => {
   it('translates everything the app shows', () => {
     expect(keys.filter((k) => !(k in table))).toEqual([])
   })
-  it('keeps nothing the app no longer shows', () => {
-    expect(Object.keys(table).filter((k) => !keys.includes(k))).toEqual([])
+  it('keeps exactly the retained labels beyond the current UI strings', () => {
+    expect(Object.keys(table).filter((k) => !keys.includes(k)).sort()).toEqual(retainedLabels)
   })
   it('keeps every blank, and leaves none empty', () => {
     const wrong = Object.entries(table).filter(([k, v]) => {

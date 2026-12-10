@@ -64,6 +64,19 @@ describe('telling the voices of a finished meeting apart', () => {
   })
   // on call audio one voice can sound like two: numbering the lines the call app didn't name put Speaker 1 and Speaker 2
   // beside people it had named. A call that names people is left to its names.
+  // #230: Zoom marked nobody talking all call, but showed who was unmuted. Each voice spoke while one person was
+  // unmuted far more than usual, so it takes that name rather than a number.
+  it('names a voice after the one person unmuted while it spoke, when the call app marked nobody talking', async () => {
+    const halves: TellApart = async () => ({ turns: [{ startMs: 0, endMs: 25_000, voice: 0 }, { startMs: 25_000, endMs: 52_000, voice: 1 }], voices: 2 })
+    const s = setup({ tellApart: halves, speakers: Array(26).fill(null) })
+    s.store.saveRecordingSpeakers(s.m.id, [
+      { ms: 0, speaking: [], participants: ['Ana Ruiz', 'Bo Park', 'Me Myself'], me: 'Me Myself', unmuted: ['Ana Ruiz', 'Me Myself'] },
+      { ms: 25_000, speaking: [], participants: ['Ana Ruiz', 'Bo Park', 'Me Myself'], me: 'Me Myself', unmuted: ['Bo Park'] },
+    ])
+    await s.voices.run(s.m.id)
+    expect(s.them().slice(0, 12)).toEqual(Array(12).fill('Ana Ruiz'))
+    expect(s.them().slice(13)).toEqual(Array(13).fill('Bo Park'))
+  })
   it('on a call where the call app named someone, nothing is told apart: the lines with no name stay as they are', async () => {
     const s = setup({ speakers: ['Priya Nair', null, null, null] })
     await s.voices.run(s.m.id)

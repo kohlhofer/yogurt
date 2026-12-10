@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronUp, Search, X } from './Icons'
 import { t } from '../../../shared/i18n'
@@ -18,10 +18,12 @@ type Props = {
   onFinding: (finding: boolean) => void
   toolbar?: HTMLElement | null
   onClose?: () => void
+  /** more controls that share the toolbar, before search */
+  tools?: ReactNode
 }
 
 /** Search owns its state and paints native text ranges; keystrokes never redraw the transcript. */
-export function TranscriptFind({ lines, list, active, playbackInset, beforeScroll, onFinding, toolbar, onClose }: Props) {
+export function TranscriptFind({ lines, list, active, playbackInset, beforeScroll, onFinding, toolbar, onClose, tools }: Props) {
   useLanguage()
   const countId = useId(), fieldId = useId()
   const [open, setOpen] = useState(false), [query, setQuery] = useState('')
@@ -118,7 +120,7 @@ export function TranscriptFind({ lines, list, active, playbackInset, beforeScrol
     return () => window.removeEventListener('keydown', onKey, true)
   })
 
-  const control = <div ref={controlRef} className="transcript-toolbar"><div className="transcript-find" data-open={open} onBlur={event => {
+  const control = <div ref={controlRef} className="transcript-toolbar">{tools}<div className="transcript-find" data-open={open} onBlur={event => {
     if (open && !event.currentTarget.contains(event.relatedTarget) && !searching) { setOpen(false); onFinding(false) }
   }}>
     <button ref={trigger} type="button" data-testid="transcript-find-open" className="ghost-btn transcript-find-trigger" aria-label={t('Search the transcript')} title={`${t('Search the transcript')} (${keys('⌘F')})`} aria-expanded={open} aria-hidden={open} aria-controls={fieldId} tabIndex={open ? -1 : 0} onClick={show}><Search size={14} aria-hidden="true" /></button>

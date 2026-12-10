@@ -7,6 +7,16 @@ export function matchingOwnEmail(people: Person[], emails: string[]): string | n
 }
 
 export const personEmail = (email: string) => email.trim().toLowerCase()
+/**
+ * A booked room or other resource on an invite, never a guest. Only what the source states, never a guess from a name:
+ * its participant type (iCal CUTYPE) is ROOM or RESOURCE, or its address is a Google Workspace resource's. A name-only
+ * entry counts when the name is that address.
+ */
+export function isRoom(person: { name?: string | null; email?: string | null }, type?: unknown): boolean {
+  if (typeof type === 'string' && /^(room|resource)$/i.test(type.trim())) return true
+  const address = (person.email?.trim() || person.name?.trim() || '').replace(/^mailto:/i, '')
+  return /^[^\s@<>]+@resource\.calendar\.google\.com$/i.test(address)
+}
 export const attendeePrivacy = (focused: boolean, text: string) => focused || text.includes('@')
 const membershipPrefix = 'members:'
 function membership(keys: string[]) {
@@ -54,14 +64,17 @@ export function matchingEmailAttendee(name: string, people: Person[]): Person | 
   return matches.length === 1 ? matches[0] : undefined
 }
 
+const personalDomains = new Set(['gmail.com', 'outlook.com', 'hotmail.com', 'icloud.com', 'yahoo.com', 'proton.me', 'protonmail.com', 'mail.example'])
+export function companyDomain(person: Person): string {
+  const domain = normalizedEmail(person.email)?.split('@')[1]
+  return domain && !personalDomains.has(domain) ? domain : ''
+}
+
 // shortcut: company labels use domain text, use verified organization metadata when available.
 export function groupPeople<Row extends { p: Person }>(rows: Row[]) {
   const groups = new Map<string, { domain: string; label: string; people: Row[] }>()
-  const personal = new Set(['gmail.com', 'outlook.com', 'hotmail.com', 'icloud.com', 'yahoo.com', 'proton.me', 'protonmail.com', 'mail.example'])
   for (const row of rows) {
-    const email = row.p.email?.trim().toLowerCase() ?? ''
-    const match = /^[^\s@]+@([^\s@]+\.[^\s@]+)$/.exec(email)
-    const domain = match && !personal.has(match[1]) ? match[1] : ''
+    const domain = companyDomain(row.p)
     const label = domain ? domain.split('.')[0].replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) : ''
     if (!groups.has(domain)) groups.set(domain, { domain, label, people: [] })
     groups.get(domain)!.people.push(row)

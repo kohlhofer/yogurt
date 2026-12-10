@@ -186,13 +186,14 @@ export function createWhisperServer(o: Opts) {
     // which graphics card whisper took goes in the log (on a computer with two, it says if it took the right one)
     let told = false
     p.stderr?.on('data', (d: Buffer) => {
+      if (told) return
       err = (err + d.toString()).slice(-2000)
-      const dev = !told && err.match(/(?:whisper|parakeet)_backend_init_gpu: using (\S+) backend/)?.[1]
+      const dev = err.match(/(?:whisper|parakeet)_backend_init_gpu: using ((?:Metal|Vulkan|CUDA|ROCm|HIP|SYCL|OpenCL|CPU)\d*) backend/i)?.[1]
       if (dev) { told = true; console.info('ASR', `${name} runs on ${dev}`) }
     })
     const gone = new Promise<never>((_, reject) => {
-      p.once('error', (e) => reject(new Error(`${name} could not start: ${e.message}`)))
-      p.once('exit', (code, sig) => reject(new Error(`${name} exited (${code ?? sig}) ${err.split('\n').filter(Boolean).slice(-2).join(' | ')}`.trim())))
+      p.once('error', () => reject(new Error(`${name} could not start`)))
+      p.once('exit', (code, sig) => reject(new Error(`${name} exited (${code ?? sig})`)))
     })
     gone.catch(() => {})
     p.once('exit', () => {
@@ -218,7 +219,7 @@ export function createWhisperServer(o: Opts) {
     }
     if (o.gpuFallback && !cpuOnly && o.checkGpu) {
       let hears = true
-      try { hears = await o.checkGpu(up) } catch (e) { console.warn(`${name}: checking the graphics card failed`, e) }
+      try { hears = await o.checkGpu(up) } catch { console.warn('ASR gpu-check-failed') }
       if (!hears) {
         gpuOff('heard no words on the graphics card')
         if (child === p) { child = null; died = false }
@@ -233,6 +234,8 @@ export function createWhisperServer(o: Opts) {
     get running() { return !!child && !!address },
     /** how many times the program has been started */
     get launches() { return launches },
+    /** running and answering: a request now gets no start-up wait */
+    get ready() { return !!(address && child) },
     /** it runs without the graphics card from now on (gpuFallback) */
     get cpuOnly() { return cpuOnly },
     /**
@@ -346,8 +349,8 @@ export const recoverer = (srv: WhisperServer, on: { slow?: () => void; gaveUp?: 
     }
     await srv.wedged(used)
     return true
-  } catch (e) {
-    console.error('whisper-server could not be brought back', e)
+  } catch {
+    console.error('ASR server-recovery-failed')
     on.gaveUp?.()
     return false
   }

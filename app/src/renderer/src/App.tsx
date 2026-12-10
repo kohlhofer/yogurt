@@ -11,6 +11,7 @@ import { Settings } from './screens/Settings'
 import { SettingsSidebar } from './components/SettingsSidebar'
 import { Shortcuts } from './components/Shortcuts'
 import { Search } from './components/Search'
+import { MeetingSearch } from './screens/MeetingSearch'
 import { Workspace } from './components/Workspace'
 import { command, onMac } from './keys'
 import { TrashToast } from './components/TrashToast'
@@ -23,7 +24,7 @@ import { AskRecordingWait, watchRecordingWait } from './askAvailability'
 import { useFolderRead } from './folders'
 import { useSearchRecents } from './useSearchRecents'
 import { isSettingsRoute } from '../../shared/routes'
-import type { LibrarySource, MeetingView, OnboardingPlan, SetupState } from '../../shared/types'
+import type { LibrarySource, MeetingSearch as SearchRequest, MeetingView, OnboardingPlan, SetupState } from '../../shared/types'
 
 export function App() {
   const [setupFailed, setSetupFailed] = useState(false)
@@ -137,10 +138,13 @@ export function App() {
     })
   }, [ready, holding])
   const [shortcuts, setShortcuts] = useState(false)
-  const openShortcuts = () => { setSearching(false); setShortcuts(true) }
-  const [searching, setSearching] = useState(false)
-  const openSearch = () => setSearching(true)
-  const dismissDialogs = useCallback(() => { setSearching(false); setShortcuts(false) }, [])
+  const openShortcuts = () => { setSearching(undefined); setShortcuts(true) }
+  const [meetingSearch, setMeetingSearch] = useState<SearchRequest>({ text: '' })
+  const searchScroll = useRef(0)
+  const [searching, setSearching] = useState<{ from: string }>()
+  const searchOrigin = useRef('')
+  const openSearch = () => setSearching({ from: routeRef.current })
+  const dismissDialogs = useCallback(() => { setSearching(undefined); setShortcuts(false) }, [])
   const [indexSettings, setIndexSettings] = useState(false)
   const [settingsRevision, setSettingsRevision] = useState(0)
   const { folders, failed: foldersFailed, retry: retryFolders } = useFolderRead()
@@ -176,12 +180,12 @@ export function App() {
         }
         return
       }
-      if (e.code === 'KeyK') { e.preventDefault(); e.stopPropagation(); if (!e.repeat) setSearching((s) => !s); return }
+      if (e.code === 'KeyK') { e.preventDefault(); e.stopPropagation(); if (!e.repeat) setSearching((s) => s ? undefined : { from: routeRef.current }); return }
       if (e.code === 'Slash') { e.preventDefault(); e.stopPropagation(); if (!e.repeat) openShortcuts(); return }
       const destinations: Record<string, string> = { Digit1: '', Digit2: '/chat', Digit3: '/trash', Comma: '/settings' }
       if (e.code in destinations && !document.querySelector('[aria-modal="true"]:not([data-testid="search"])')) {
         e.preventDefault(); e.stopPropagation()
-        if (!e.repeat) { setSearching(false); go(destinations[e.code]) }
+        if (!e.repeat) { setSearching(undefined); go(destinations[e.code]) }
         return
       }
       if (document.querySelector('[aria-modal="true"]')) return
@@ -209,7 +213,7 @@ export function App() {
       window.removeEventListener('mouseup', onMouse, true)
     }
   }, [ready, holding])
-  const open = (id: string) => { setSearching(false); go(`/note/${id}`) }
+  const open = (id: string) => { setSearching(undefined); go(`/note/${id}`) }
   /** A citation opens its matching notes paragraph or transcript segment. */
   const [jump, setJump] = useState<{ id: string; ms: number | null; match?: string; seq: number }>()
   const openSource = (s: LibrarySource, match?: string) => {
@@ -223,6 +227,11 @@ export function App() {
   const folderId = route.startsWith('/folder/') ? route.slice('/folder/'.length) : null
   const folder = folderId ? folders?.find((s) => s.id === folderId) : undefined
   const searchRecents = useSearchRecents(folder?.id)
+  const searchAll = (state: SearchRequest) => {
+    if (searching && searching.from !== '/search') searchOrigin.current = searching.from
+    searchScroll.current = 0
+    setMeetingSearch(state); setSearching(undefined); go('/search')
+  }
   const suggestedFolder = noteId ? folders?.find((s) => s.id === suggestedFolders[noteId]) : undefined
   // a folder's page waits for the list; a folder that is gone shows Meetings
   const folderScreen = folderId && (folder ? <Folder key={folder.id} folder={folder} open={open} onUploaded={(id) => setSuggestedFolders((current) => ({ ...current, [id]: folder.id }))} /> : foldersFailed ? <div className="native-library"><ReadError className="library-empty" testId="folder-list-error" retry={retryFolders} /></div> : !folders ? <div className="native-folder"><StartRecording folderId={folderId} /><div className="native-library"><LoadingContent pending testId="meetings-loading" skeleton={<><div className="library-page-heading"><h1><span className="loading-bar" style={{ width: 140 }} /></h1></div><MeetingListLoading showFolders={false} /></>} /></div></div> : null)
@@ -230,7 +239,8 @@ export function App() {
     onResumeRequested={resumeRequested ? () => { setResumeRequested(false); rememberRoute(route) } : undefined}
     folderSuggestion={suggestedFolder ? { folder: suggestedFolder, dismiss: () => dismissFolderSuggestion(noteId) } : undefined} />
     : chatId !== undefined ? <ChatPage id={chatId} go={go} openSource={openSource} />
-    : trash ? <Trash open={open} /> : folderScreen || <Home open={open} openSearch={openSearch} openFolder={(id) => go(`/folder/${id}`)} agendaJump={agendaJump} searching={searching} />
+    : route === '/search' ? <MeetingSearch state={meetingSearch} change={setMeetingSearch} position={searchScroll} folders={folders} back={() => go(searchOrigin.current)} open={open} />
+    : trash ? <Trash open={open} /> : folderScreen || <Home open={open} openSearch={openSearch} openFolder={(id) => go(`/folder/${id}`)} agendaJump={agendaJump} searching={!!searching} />
   const mac = window.yogurt.platform === 'darwin'
   const startupError = !setup && setupFailed
   const launching = mac && !startupError && (!booted || holding)
@@ -247,7 +257,7 @@ export function App() {
     {mac && <MacLaunch active={launching} />}
     <div data-testid="app-shell" inert={launching || undefined} className={starting ? 'app-shell flex h-full flex-col bg-bg' : `app-shell h-full text-ink ${ready ? 'bg-transparent' : 'bg-bg'}`}>
       {page}
-      {inWorkspace && searching && <Search recent={searchRecents} inSettings={settings} folder={folder} folders={folders} onOpen={open} onNavigate={go} onShortcuts={openShortcuts} onSettingsChange={() => setSettingsRevision((v) => v + 1)} onClose={() => setSearching(false)} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={settings ? undefined : toggleSidebar} />}
+      {inWorkspace && searching && <Search onSearchAll={searchAll} recent={searchRecents} inSettings={settings} folder={folder} folders={folders} onOpen={open} onNavigate={go} onShortcuts={openShortcuts} onSettingsChange={() => setSettingsRevision((v) => v + 1)} onClose={() => setSearching(undefined)} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={settings ? undefined : toggleSidebar} />}
       {inWorkspace && shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
       {inWorkspace && <TrashToast go={go} />}
     </div>

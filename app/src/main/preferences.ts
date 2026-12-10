@@ -1,3 +1,4 @@
+import { isRecordingIndicator, type RecordingIndicator } from '../shared/types'
 import { BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import { BETA_FEATURES, betaOn, isBetaKey, type BetaKey } from '../shared/beta'
 import { meetingRemindersSetting, detectsMeetings, includesRecordingCredit, loadSettings, localeOf, recordingReminderOn, spokenSetting, stopsWhenCallEnds, updateSettings, visibilityOf, summaryLanguageSetting, transcriptionTimingSetting, summaryTimingSetting } from './settings'
@@ -26,7 +27,8 @@ export function hookPreferences(d: { file: string; permissions: Permissions; ask
   slowStartMs?: number
   detectionChanged?(on: boolean): void
   usedGranola?: boolean
-  recordingPillChanged?(on: boolean): void
+  recordingIndicatorChanged?(value: RecordingIndicator): void
+  notchAvailable?(): boolean
   /** a beta feature was turned on or off (shared/beta.ts) */
   betaChanged?(key: BetaKey, on: boolean): void
   /** the spoken language changed: the meeting being recorded follows it where it can */
@@ -91,7 +93,7 @@ export function hookPreferences(d: { file: string; permissions: Permissions; ask
     // what the Mac says, so a change in System Settings shows here
     // locale: every window (main, card, widget) shows the interface language
     // language: the one picked ('' is the Mac's); locale: the one in use; systemLocale: the Mac's, for the picker
-    return { meetingReminders: meetingRemindersSetting(s), detectMeetingsAutomatically: detectsMeetings(s), theme: s.theme ?? 'system', openAtLogin: d.loginOn(s.openAtLogin), showInMenuBar: visible.showInMenuBar, showNextMeeting: s.showNextMeeting !== false, showRecordingPill: visible.showRecordingPill, appVisibility: !visible.showInMenuBar ? 'dock' : visible.showInDock ? 'both' : 'menu-bar', language: isLocale(s.language) ? s.language : '', locale: localeOf(s, systemLocale()), systemLocale: systemLocale(), myName: s.myName?.trim() || d.macName(), macName: d.macName(), stopWhenCallEnds: stopsWhenCallEnds(s), recordingReminder: recordingReminderOn(s), liveTranscript: transcriptionTimingSetting(s) === 'live', transcriptionTiming: transcriptionTimingSetting(s), summaryTiming: summaryTimingSetting(s), includeRecordingCredit: includesRecordingCredit(s), beta: Object.fromEntries(BETA_FEATURES.map((f) => [f.key, betaOn(s, f.key)])) as Record<BetaKey, boolean>, keepRecordings: s.keepRecordings !== false, jargon: cleanJargon(s.jargon), spoken: spokenSetting(s), summaryLanguage: summaryLanguageSetting(s) }
+    return { meetingReminders: meetingRemindersSetting(s), detectMeetingsAutomatically: detectsMeetings(s), theme: s.theme ?? 'system', openAtLogin: d.loginOn(s.openAtLogin), showInMenuBar: visible.showInMenuBar, showNextMeeting: s.showNextMeeting !== false, recordingIndicator: visible.recordingIndicator, notchAvailable: os === 'darwin' && !!d.notchAvailable?.(), appVisibility: !visible.showInMenuBar ? 'dock' : visible.showInDock ? 'both' : 'menu-bar', language: isLocale(s.language) ? s.language : '', locale: localeOf(s, systemLocale()), systemLocale: systemLocale(), myName: s.myName?.trim() || d.macName(), macName: d.macName(), stopWhenCallEnds: stopsWhenCallEnds(s), recordingReminder: recordingReminderOn(s), liveTranscript: transcriptionTimingSetting(s) === 'live', transcriptionTiming: transcriptionTimingSetting(s), summaryTiming: summaryTimingSetting(s), includeRecordingCredit: includesRecordingCredit(s), beta: Object.fromEntries(BETA_FEATURES.map((f) => [f.key, betaOn(s, f.key)])) as Record<BetaKey, boolean>, keepRecordings: s.keepRecordings !== false, jargon: cleanJargon(s.jargon), spoken: spokenSetting(s), summaryLanguage: summaryLanguageSetting(s) }
   }
   ipcMain.handle('settings:get', read)
   let reminderChange = 0
@@ -184,6 +186,7 @@ export function hookPreferences(d: { file: string; permissions: Permissions; ask
   const setJargon = (v: unknown): string[] => {
     const jargon = cleanJargon(v)
     updateSettings(d.file, { jargon: jargon.length ? jargon : undefined })
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('settings:jargon-changed', jargon)
     return jargon
   }
   ipcMain.handle('settings:jargon', (_e, v: unknown) => setJargon(v))
@@ -205,15 +208,16 @@ export function hookPreferences(d: { file: string; permissions: Permissions; ask
     updateSettings(d.file, { showNextMeeting: on ? undefined : false })
     d.setShowNextMeeting(on)
   })
-  const setRecordingPill = (on: boolean) => {
+  const setRecordingIndicator = (value: RecordingIndicator) => {
     const settings = loadSettings(d.file)
-    const visible = visibilityOf({ ...settings, showRecordingPill: on }, os).showRecordingPill
-    if ((settings.showRecordingPill !== false) === visible) return
-    updateSettings(d.file, { showRecordingPill: visible ? undefined : false })
-    d.recordingPillChanged?.(visible)
+    const { recordingIndicator } = visibilityOf({ ...settings, recordingIndicator: value }, os)
+    const saved = recordingIndicator === 'pill' ? undefined : recordingIndicator
+    if (settings.recordingIndicator === saved && settings.showRecordingPill === undefined) return
+    updateSettings(d.file, { recordingIndicator: saved, showRecordingPill: undefined })
+    if (visibilityOf(settings, os).recordingIndicator !== recordingIndicator) d.recordingIndicatorChanged?.(recordingIndicator)
   }
-  ipcMain.handle('settings:recording-pill', (_e, on: unknown) => {
-    if (os === 'darwin' && typeof on === 'boolean') setRecordingPill(on)
+  ipcMain.handle('settings:recording-indicator', (_e, value: unknown) => {
+    if (isRecordingIndicator(value) && (value !== 'notch' || (os === 'darwin' && d.notchAvailable?.()))) setRecordingIndicator(value)
   })
   ipcMain.handle('settings:visibility', (_e, choice: unknown) => {
     if (os !== 'darwin' || (choice !== 'both' && choice !== 'menu-bar' && choice !== 'dock')) return
@@ -221,12 +225,13 @@ export function hookPreferences(d: { file: string; permissions: Permissions; ask
     // Show the kept entry points before saving or hiding either one.
     if (menuBar) d.setTrayVisible(true)
     if (dock) d.setDockVisible(true)
+    const restorePill = !menuBar && visibilityOf(loadSettings(d.file), os).recordingIndicator === 'off'
     updateSettings(d.file, {
       showInMenuBar: menuBar ? undefined : false, showInDock: dock ? undefined : false,
-      ...(!menuBar && { showRecordingPill: undefined }),
+      ...(restorePill && { recordingIndicator: undefined, showRecordingPill: undefined }),
     })
     if (!menuBar) {
-      d.recordingPillChanged?.(true)
+      if (restorePill) d.recordingIndicatorChanged?.('pill')
       d.setTrayVisible(false)
     }
     if (!dock) d.setDockVisible(false)
@@ -237,6 +242,6 @@ export function hookPreferences(d: { file: string; permissions: Permissions; ask
     d.setLogin(yes)
   })
   // AI apps (MCP) read and change these the same way Settings does
-  return { setRecordingPill, read, setJargon, setSpoken, setSummaryLanguage, setTranscriptionTiming, setSummaryTiming }
+  return { setRecordingIndicator, read, setJargon, setSpoken, setSummaryLanguage, setTranscriptionTiming, setSummaryTiming }
 }
 

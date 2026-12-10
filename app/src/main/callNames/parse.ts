@@ -12,7 +12,9 @@ export type AxNode = { r: string; s?: string; d?: string; t?: string; v?: string
 export type AxWindow = { title?: string; id?: string; tree: AxNode; minimized?: boolean }
 export type CallKind = 'zoom' | 'teams' | 'meet' | 'webex'
 /** byMute: `speaking` is only the one other person not muted (Teams meetings mark nobody), not a mark of the app */
-export type CallReading = { speaking: string[]; participants: string[]; me: string | null; byMute?: boolean }
+export type CallReading = { speaking: string[]; participants: string[]; me: string | null; byMute?: boolean
+  /** Zoom's tiles that say unmuted: who might be talking, matched to voices after the meeting (voices/unmuted.ts) */
+  unmuted?: string[] }
 
 // A role has two names: macOS Accessibility says AXTabGroup, AXStaticText, AXRow, AXOutline; AT-SPI (Linux) says
 // page tab, label/static/text, table row/list item, tree table/table/list. The rules below know both. Windows's helper
@@ -51,6 +53,7 @@ const ZOOM = [
 ] as const
 const low = (s: string) => s.normalize('NFKC').toLocaleLowerCase().trim()
 const AUDIO = new Set(ZOOM.flatMap((l) => [low(l[0]), low(l[1])]))
+const UNMUTED = new Set(ZOOM.map((l) => low(l[0]))), MUTED = new Set(ZOOM.map((l) => low(l[1])))
 const ACTIVE = new Set(ZOOM.map((l) => low(l[2])))
 const TALKING = ZOOM.map((l) => l[3].normalize('NFKC').replace(/\s*[:：]$/, ''))
 const LISTS = new Set(ZOOM.map((l) => low(l[4])))
@@ -82,7 +85,7 @@ const cleanZoom = (raw: string): string | null => {
 }
 
 /** "Ana Ruiz, Computer audio unmuted, Video off, Active speaker" → Ana Ruiz, talking; null when it isn't a tile */
-export function zoomTile(description: string): { name: string; talking: boolean } | null {
+export function zoomTile(description: string): { name: string; talking: boolean; muted: boolean | null } | null {
   const fields = description.normalize('NFKC').split(/,\s*|、/)
   // Zoom writes the audio state straight after the name and the rest of the status after that, so the name is what
   // comes before that word and everything from it on is status, whatever it says. Keeping only the status words it
@@ -92,8 +95,11 @@ export function zoomTile(description: string): { name: string; talking: boolean 
   const state = fields.findIndex((f, i) => i > 0 && (AUDIO.has(low(f)) || AUDIO_ELSE.test(low(f)) || ACTIVE.has(low(f))))
   if (state < 1) return null
   const talking = fields.slice(state).some((f) => ACTIVE.has(low(f)))
+  // what the audio word says: unmuted, muted, or nothing either way (no audio connected, a phone)
+  const audio = low(fields[state])
+  const muted = UNMUTED.has(audio) ? false : MUTED.has(audio) ? true : null
   const name = cleanZoom(fields.slice(0, state).join(', '))
-  return name ? { name, talking } : null
+  return name ? { name, talking, muted } : null
 }
 
 // Linux's Zoom Workplace draws each video tile as a push button named "video item <name>", with " Active Speaker"
@@ -111,11 +117,14 @@ export function zoomLinuxTile(name: string): { name: string; talking: boolean } 
   return person ? { name: person, talking } : null
 }
 
+/** the participants panel's waiting room and group rows (Zoom 7.2.5's cell identifiers) */
+const ZOOM_NOT_IN_CALL = /WAITINGLIST|_Group$/
 const zoomCaption = (n: AxNode) => n.r === 'caption' || /caption|transcript/i.test(n.i ?? '')
   || /^(?:(?:closed|live|full) )?(?:captions?|transcript(?:ion)?)$/i.test(n.d ?? n.t ?? '')
 
-function readZoom(windows: AxWindow[]): CallReading {
+function readZoom(windows: AxWindow[], myNames: string[] = []): CallReading {
   const speaking: string[] = [], participants: string[] = []
+  const tiles: Array<{ name: string; talking: boolean; muted: boolean | null }> = []
   const linuxTiles: Array<{ name: string; talking: boolean }> = []
   let me: string | null = null
   for (const w of windows) {
@@ -124,7 +133,7 @@ function readZoom(windows: AxWindow[]): CallReading {
       const tileWords = n.d ?? n.t
       if (TAB_GROUP.has(n.r) && tileWords) {
         const tile = zoomTile(tileWords)
-        if (tile) { participants.push(tile.name); if (tile.talking) speaking.push(tile.name) }
+        if (tile) { participants.push(tile.name); tiles.push(tile); if (tile.talking) speaking.push(tile.name) }
       }
       // the Linux Zoom Workplace tile is a push button named "video item <name> [Active Speaker]"
       if (n.r === 'push button' || n.r === 'toggle button') {
@@ -146,6 +155,11 @@ function readZoom(windows: AxWindow[]): CallReading {
       }
       // a row of the participants list: its first text is the name, "(me)" on the person using Yogurt
       if (ROW.has(n.r) && up.some((a) => OUTLINE.has(a.r) && LISTS.has(low(a.d ?? a.t ?? '')))) {
+        // the waiting room and the group rows ("Waiting Room (1)", "In the Meeting (2)") are no one in the call:
+        // counted, a call of two read as four for its first minute (#230)
+        let skip = false
+        walk(n, (x) => { if (x.i && ZOOM_NOT_IN_CALL.test(x.i)) skip = true })
+        if (skip) return
         let text: string | undefined
         walk(n, (x) => { if (!text && STATIC_TEXT.has(x.r)) text = x.v ?? x.t })
         if (!text) return
@@ -159,7 +173,19 @@ function readZoom(windows: AxWindow[]): CallReading {
   // The Linux view always says "Active Speaker" on the tile it is showing, even with one person in the call, so the
   // mark is trusted only with three or more tiles (the same threshold the Mac mark has).
   if (uniq(linuxTiles.map((t) => t.name)).length >= 3) for (const t of linuxTiles) if (t.talking) speaking.push(t.name)
-  return { speaking: uniq(speaking), participants: uniq(participants), me }
+  // Zoom 7.2.5 marks nobody as talking (#230: tiles and the panel say only name, audio, video on a live call). A muted
+  // person can't be heard, so with exactly one other person unmuted the other side's sound is theirs, as in Teams
+  // meetings. Only once my own tile is known (the panel's "(me)", my name in Settings), with at least two others,
+  // every one saying muted or unmuted; a call of two is named by attribute's one-other-person rule already.
+  let byMute = false
+  const mine = (name: string) => (me != null && low(name) === low(me)) || myNames.some((m) => m && low(m) === low(name))
+  if (!speaking.length && tiles.some((t) => mine(t.name))) {
+    const others = tiles.filter((t) => !mine(t.name))
+    const open = others.filter((t) => t.muted === false)
+    if (others.length >= 2 && others.every((t) => t.muted !== null) && open.length === 1) { speaking.push(open[0].name); byMute = true }
+  }
+  const unmuted = uniq(tiles.filter((t) => t.muted === false).map((t) => t.name))
+  return { speaking: uniq(speaking), participants: uniq(participants), me, ...(byMute ? { byMute } : {}), ...(tiles.length ? { unmuted } : {}) }
 }
 
 // ---- Google Meet (in Chrome, Arc, Brave, Edge; Safari and Firefox too where they show the same tree) ----
@@ -528,7 +554,7 @@ function readWebex(windows: AxWindow[]): CallReading {
 
 /** What the call app shows right now */
 export function readCall(kind: CallKind, windows: AxWindow[], o: { talkingClasses?: string[]; /** the person's own names (Settings, the computer's): they tell my own Teams tile in any language */ myNames?: string[] } = {}): CallReading {
-  return kind === 'zoom' ? readZoom(windows) : kind === 'meet' ? readMeet(windows, o) : kind === 'webex' ? readWebex(windows) : readTeams(windows, o.myNames)
+  return kind === 'zoom' ? readZoom(windows, o.myNames) : kind === 'meet' ? readMeet(windows, o) : kind === 'webex' ? readWebex(windows) : readTeams(windows, o.myNames)
 }
 
 /**

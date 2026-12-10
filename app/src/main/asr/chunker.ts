@@ -10,6 +10,8 @@ export type Chunk = {
   track: Track; /** meeting time of the first sample */ startMs: number; samples: Float32Array
   /** how much of it is clearly speech (well over the track's noise floor): under 300 ms is a faint sound, not someone talking */
   clearMs?: number
+  /** each 100 ms window's loudness over the track's level of clear speech then (1 and up: clearly speech), so a line can be judged by its own audio */
+  levels?: number[]
 }
 
 const RATE = 16000
@@ -49,7 +51,7 @@ const GAP_MS = 200
 const PARTIAL_EVERY_WINS = 8
 const PARTIAL_MIN_VOICED_WINS = 8
 
-type Win = { samples: Float32Array; rms: number; voiced: boolean; clear: boolean }
+type Win = { samples: Float32Array; rms: number; voiced: boolean; clear: boolean; level: number }
 type State = {
   /** meeting time where the next frame should start, or null before the first */
   next: number | null
@@ -95,7 +97,7 @@ export function chunker(onChunk: (c: Chunk) => void, onPartial?: (c: Chunk) => v
 
   const emit = (track: Track, startMs: number, wins: Win[]) => {
     if (wins.filter((w) => w.voiced).length < MIN_VOICED_WINS) return
-    onChunk({ track, startMs, samples: join(wins), clearMs: wins.filter((w) => w.clear).length * 100 })
+    onChunk({ track, startMs, samples: join(wins), clearMs: wins.filter((w) => w.clear).length * 100, levels: wins.map((w) => w.level) })
   }
 
   /** a chunk ended: trailing quiet beyond a little is cut off */
@@ -160,7 +162,7 @@ export function chunker(onChunk: (c: Chunk) => void, onPartial?: (c: Chunk) => v
         const w = buf.slice(i, i + WIN)
         const rms = rmsOf(w)
         const t = thresholdsOf(st.history, rms)
-        addWindow(track, st, { samples: w, rms, voiced: rms >= t.voiced, clear: rms >= t.clear })
+        addWindow(track, st, { samples: w, rms, voiced: rms >= t.voiced, clear: rms >= t.clear, level: rms / t.clear })
       }
       st.rest = buf.slice(i)
     },

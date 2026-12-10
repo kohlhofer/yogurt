@@ -16,8 +16,8 @@ describe('agenda date command', () => {
     const command = searchDateCommand(parsed.jumpAt, query)!
     expect(command).toMatchObject({ id: 'agenda-date', group: 'Go to', at: parsed.date!.start })
     const meeting = { meetingId: 'example', confident: true }
-    const palette = searchPalette([...commands, command], [meeting], query, query, [], undefined, true)
-    expect(palette.rows.map(row => row.kind)).toEqual(['meeting', 'command'])
+    const palette = searchPalette([...commands, command], [meeting], query, query, [], true)
+    expect(palette.rows.map(row => row.kind)).toEqual(['command', 'meeting'])
     expect(palette.rows[palette.active]).toEqual({ kind: 'command', command })
   })
   it.each(['December 12', 'December twelfth', '12/12'])('opens the upcoming date for %s while meeting results use the past occurrence', query => {
@@ -39,9 +39,9 @@ describe('agenda date command', () => {
     const query = '11. November 2028'
     const command = searchDateCommand(parseSearchQuery(query, { ...options, language: 'de' }).jumpAt, query)!
     expect(command.label).toBe('Zum 11. Nov. 2028 springen')
-    const palette = searchPalette([command], [], query, query, [], undefined, true)
+    const palette = searchPalette([command], [], query, query, [], true)
     expect(palette.rows[palette.active]).toEqual({ kind: 'command', command })
-    expect(searchPalette([command], [], 'last week', 'last week', [], undefined, true).rows.map(r => r.kind)).toEqual([])
+    expect(searchPalette([command], [], 'last week', 'last week', [], true).rows.map(r => r.kind)).toEqual([])
   })
   it('recognizes single days on both daylight-saving transitions', () => {
     const saved = process.env.TZ
@@ -90,7 +90,7 @@ describe('search filters', () => {
     const people = matchSearchPeople(query, [person])
     const date = parseSearchQuery(people.text)
     const filtered = !!date.date || people.matches.length > 0
-    const palette = searchPalette(commands, [{ confident: true }], query, query, [], undefined, filtered)
+    const palette = searchPalette(commands, [{ confident: true }], query, query, [], filtered)
     expect(palette.rows.map(r => r.kind)).toEqual(['meeting'])
     expect(palette.rows[palette.active].kind).toBe('meeting')
   })
@@ -100,7 +100,7 @@ describe('search filters', () => {
     expect(searchFilterEmptyMessage([], 'Monday')).toBe('No matching meetings on Monday.')
     expect(searchFilterEmptyMessage([person], 'Monday')).toBe('No matching meetings with Riley Example on Monday.')
     expect(searchFilterEmptyMessage([])).toBeUndefined()
-    const palette = searchPalette(commands, [], person.name, person.name, [], undefined, true)
+    const palette = searchPalette(commands, [], person.name, person.name, [], true)
     expect(palette.rows).toEqual([])
     expect(palette.active).toBe(0)
   })

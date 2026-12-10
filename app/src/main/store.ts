@@ -2,11 +2,12 @@ import { segmentSpeaker, speakerName } from './speakerName'
 import type { CallSample } from './callNames/attribute'
 import type { TranscriptionState } from '../shared/transcription'
 import { eventIds, type CalEvent } from './calendar'
-import { matchSearchPeople, searchPersonKey, uniqueSearchPeople } from '../shared/searchPeople'
-import { oneEdit, parseSearchQuery, type SearchOptions } from '../shared/searchQuery'
+import { matchSearchPeople, uniqueSearchPeople } from '../shared/searchPeople'
+import { oneEdit, parseSearchQuery, searchWords, type SearchOptions } from '../shared/searchQuery'
 import { echoConfidence } from './asr/echo'
-import { backfillPeople, rememberPeople, resolvePeople } from './people'
-import { attendeeMembership, matchingOwnEmail, normalizedEmail, personEmail, sameAttendeeMembership } from '../shared/people'
+import { backfillPeople, rememberPeople, resolvePeople, searchPeopleIndex } from './people'
+import { attendeeMembership, companyDomain, isRoom, matchingOwnEmail, normalizedEmail, personEmail, sameAttendeeMembership } from '../shared/people'
+import type { MeetingSearch, SearchResult } from '../shared/types'
 import type { FolderSuggestionRecord } from '../shared/folderSuggestion'
 import { unusedPreparedNote } from '../shared/agendaNote'
 import { speakerOrder } from '../shared/speakerColors'
@@ -15,6 +16,7 @@ import { randomUUID } from 'node:crypto'
 import { sourceOf, type TitleSource } from './titles'
 import { libraryTables } from './library/store'
 import { DEFAULT_FOLDER_APPEARANCE, isFolderIcon, isFolderColor, type FolderAppearance } from '../shared/folderAppearance'
+import { mdToDoc, type PMNode } from '../shared/markdown'
 
 type Row = Record<string, unknown>
 
@@ -97,30 +99,49 @@ const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hang
 const CJK_RUNS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu
 
 /** A named group of meetings; a meeting can be in several. count: how many meetings are in it */
-export type Folder = FolderAppearance & { id: string; name: string; createdAt: number; count: number }
-const toFolder = (r: Row): Folder => ({ id: String(r.id), name: String(r.name), createdAt: Number(r.created_at), count: Number(r.count ?? 0), ...folderAppearance(r.icon, r.color) })
+export type Folder = FolderAppearance & { id: string; name: string; createdAt: number; count: number; /** its newest meeting's start; none when empty */ latestAt?: number }
+const toFolder = (r: Row): Folder => ({ id: String(r.id), name: String(r.name), createdAt: Number(r.created_at), count: Number(r.count ?? 0), ...folderAppearance(r.icon, r.color),
+  ...(r.latest_at == null ? {} : { latestAt: Number(r.latest_at) }) })
 const folderAppearance = (icon: unknown, color: unknown): FolderAppearance => ({ icon: isFolderIcon(icon) ? icon : 'folder', color: isFolderColor(color) ? color : 'default' })
 /** a meeting column's value is not a meeting in the Trash */
 const notTrashed = (col: string) => ` AND ${col} NOT IN (SELECT id FROM meetings WHERE trashed_at IS NOT NULL)`
-const FOLDER_COLS = `sp.*, (SELECT count(*) FROM folder_meetings x WHERE x.folder_id = sp.id${notTrashed('x.meeting_id')}) AS count`
+const FOLDER_COLS = `sp.*, (SELECT count(*) FROM folder_meetings x WHERE x.folder_id = sp.id${notTrashed('x.meeting_id')}) AS count,
+  (SELECT max(m.started_at) FROM folder_meetings x JOIN meetings m ON m.id = x.meeting_id WHERE x.folder_id = sp.id AND m.trashed_at IS NULL) AS latest_at`
 /** a folder name: one line, trimmed, at most 200 characters; blank is no name */
 const folderName = (name: string) => name.replace(/\s+/g, ' ').trim().slice(0, 200)
 
 export type MeetingCard = Meeting & { /** the first words of the notes, plain text; empty with none yet */ preview: string; folders?: Array<Pick<Folder, 'id' | 'name' | 'icon' | 'color'>> }
 export type SnippetPart = { text: string; hit: boolean }
-export type SearchHit = { meetingId: string; snippet: string; parts: SnippetPart[]; confident?: boolean }
+export type SearchHit = { meetingId: string; snippet: string; parts: SnippetPart[]; confident?: boolean; snippetField?: SearchResult['snippetField'] }
 
 // where a matched word starts and ends in a snippet: characters no note or transcript contains
 const OPEN = '\u0002', CLOSE = '\u0003'
 
-/** Note Markdown as plain words: no heading or list marks, bold, links or <mine> tags */
+const nodeText = (node: PMNode): string => node.text ?? (node.content ?? []).map(nodeText).join('')
+const entities = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"], ['nbsp', '\u00a0']])
+/** Decode after Markdown so escaped markup stays literal; FTS can mark a word inside an entity. */
+function decodeEntities(text: string): string {
+  return text.replace(/&([#\w\x02\x03]+);/g, (entity, marked: string) => {
+    const name = marked.replace(/[\x02\x03]/g, '')
+    const point = /^#x[\da-f]+$/i.test(name) ? parseInt(name.slice(2), 16) : /^#\d+$/.test(name) ? Number(name.slice(1)) : undefined
+    const decoded = entities.get(name)
+      ?? (point === undefined ? undefined : point > 0 && point <= 0x10ffff && !(point >= 0xd800 && point <= 0xdfff) ? String.fromCodePoint(point) : '\uFFFD')
+    if (decoded === undefined) return entity
+    const visible = decoded.replace(/[\x02\x03]/g, '')
+    return marked.includes(OPEN) ? OPEN + visible + CLOSE : visible
+  })
+}
+/** Use the editor's Markdown parser, then discard formatting and link destinations. */
 function plainLine(line: string): string {
-  return line.replace(/<\/?mine>/g, '').replace(/^\s*#{1,6}\s+/, '').replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*|__/g, '').replace(/\\([\\*_[\]<#\-+.)])/g, '$1')
+  const body = line.replace(/^\s*#{1,6}\s+/, '').replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '').replace(/^\[[ xX]\]\s+/, '')
+  return decodeEntities(nodeText(mdToDoc(body, { inlineCode: true })))
 }
 const HEADING_LINE = /^\s*#{1,6}\s+/
 /** a heading ends with a dot between it and what follows, so "Budget" and "The Q3 budget…" don't run together */
-const plain = (md: string) => md.split('\n').map((l) => plainLine(l) + (HEADING_LINE.test(l) && plainLine(l).trim() ? ' ·' : '')).join(' ').replace(/\s+/g, ' ').replace(/\s*·\s*$/, '').trim()
+const plain = (md: string) => md.split('\n').map(l => {
+  const text = plainLine(l)
+  return text + (HEADING_LINE.test(l) && text.trim() ? ' ·' : '')
+}).join(' ').replace(/\s+/g, ' ').replace(/\s*·\s*$/, '').trim()
 
 /** the first lines of the notes, headings left out (they say little on their own) */
 function previewOf(enhanced: string | null, mine: string): string {
@@ -133,7 +154,11 @@ function previewOf(enhanced: string | null, mine: string): string {
 /** an FTS snippet with OPEN/CLOSE marks → pieces of plain text */
 function partsOf(snippet: string): SnippetPart[] {
   const parts: SnippetPart[] = []
-  plain(snippet).split(OPEN).forEach((chunk, i) => {
+  const text = plain(snippet), words = [...text.matchAll(/\S+/g)]
+  const first = Math.max(0, words.findIndex(w => w[0].includes(OPEN)) - 6), last = Math.min(words.length, first + 24)
+  // Crop after cleaning: a raw FTS snippet can cut off the start of bold text or a link.
+  const excerpt = (first ? '…' : '') + text.slice(words[first]?.index ?? 0, last < words.length ? words[last].index : text.length).trimEnd() + (last < words.length ? '…' : '')
+  excerpt.split(OPEN).forEach((chunk, i) => {
     const [a, b] = i === 0 ? ['', chunk] : chunk.split(CLOSE).length > 1 ? [chunk.split(CLOSE)[0], chunk.split(CLOSE).slice(1).join('')] : [chunk, '']
     if (a) parts.push({ text: a, hit: true })
     if (b) parts.push({ text: b, hit: false })
@@ -214,8 +239,10 @@ function companionTables(db: DatabaseSync) {
 export class Store {
   /** public only so tests can poke at tables */
   readonly db: DatabaseSync
-  constructor(file: string) {
-    this.db = new DatabaseSync(file)
+  constructor(file: string, o: { readOnly?: boolean } = {}) {
+    this.db = o.readOnly ? new DatabaseSync(file, { readOnly: true }) : new DatabaseSync(file)
+    // a second connection that only reads (search's thread): the app's own connection set the tables up
+    if (o.readOnly) return
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
@@ -533,7 +560,7 @@ export class Store {
       // A damaged speaker timeline in a backup must not prevent transcription of its audio.
       try {
         const samples = JSON.parse(String(row.samples))
-        return Array.isArray(samples) ? samples.filter(s => s && Number.isFinite(s.ms) && names(s.speaking) && names(s.participants) && (s.me == null || typeof s.me === 'string')) : []
+        return Array.isArray(samples) ? samples.filter(s => s && Number.isFinite(s.ms) && names(s.speaking) && names(s.participants) && (s.me == null || typeof s.me === 'string') && (s.unmuted == null || names(s.unmuted))) : []
       } catch { return [] }
     })
   }
@@ -727,76 +754,110 @@ export class Store {
 
   /** Each word can match a different field; dates and folder scope always filter the meeting itself. */
   search(q: string, limit: number, folder?: string, options: SearchOptions = {}): SearchHit[] {
-    const parsedPeople = matchSearchPeople(q, this.searchPeople(), options.people, options)
-    const people = uniqueSearchPeople([...(options.people ?? []), ...parsedPeople.matches.map(m => m.person)])
-    const { words, date } = parseSearchQuery(parsedPeople.text, options)
-    if (!words.length && !date && !people.length) return []
+    return this.searchPage(q, limit, folder, options).hits
+  }
+
+  searchPage(q: string, limit: number, folder?: string, options: SearchOptions & Omit<MeetingSearch, 'text'> = {}, browse = false) {
+    const folders = options.folders?.length ? options.folders : folder ? [folder] : []
+    if (browse && !q.trim() && !options.people?.length && !options.companies?.length) {
+      const where = 'FROM meetings WHERE trashed_at IS NULL'
+        + (folders.length ? ' AND id IN (SELECT meeting_id FROM folder_meetings WHERE folder_id IN (SELECT value FROM json_each(?)))' : '')
+        + (options.date ? ' AND started_at >= ? AND started_at < ?' : '')
+      const args = [...(folders.length ? [JSON.stringify(folders)] : []), ...(options.date ? [options.date.start, options.date.end] : [])]
+      const total = Number(this.db.prepare('SELECT count(*) AS n ' + where).get(...args)!.n)
+      const rows = this.db.prepare('SELECT id ' + where + ' ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?')
+        .all(...args, limit, options.offset ?? 0)
+      return { hits: rows.map(r => hitOf(String(r.id), [])), total }
+    }
+    const { meetingCounts, resolve } = searchPeopleIndex(this.db)
+    const parsedPeople = options.field ? { text: q, matches: [] } : matchSearchPeople(q, [...meetingCounts.keys()], options.people, options)
+    const people = [...(options.people ?? []), ...parsedPeople.matches.map(m => m.person)].map(resolve)
+    const parsed = options.field ? { words: searchWords(q), date: undefined } : parseSearchQuery(parsedPeople.text, options)
+    const { words } = parsed
+    const date = options.date && parsed.date
+      ? { start: Math.max(options.date.start, parsed.date.start), end: Math.min(options.date.end, parsed.date.end) }
+      : options.date ?? parsed.date
+    if (!words.length && !date && !people.length && !options.companies?.length) return { hits: [], total: 0 }
     const inScope = (col: string) => notTrashed(col)
-      + (folder == null ? '' : ` AND ${col} IN (SELECT meeting_id FROM folder_meetings WHERE folder_id = ?)`)
+      + (!folders.length ? '' : ` AND ${col} IN (SELECT meeting_id FROM folder_meetings WHERE folder_id IN (SELECT value FROM json_each(?)))`)
       + (date ? ` AND ${col} IN (SELECT id FROM meetings WHERE started_at >= ? AND started_at < ?)` : '')
-    const args = [...(folder == null ? [] : [folder]), ...(date ? [date.start, date.end] : [])]
-    const rows = this.db.prepare(`SELECT id, title, attendees, started_at,
+    const args = [...(folders.length ? [JSON.stringify(folders)] : []), ...(date ? [date.start, date.end] : [])]
+    const rows = this.db.prepare(`SELECT id, title, attendees,
       (SELECT group_concat(f.name, char(10)) FROM folders f JOIN folder_meetings fm ON fm.folder_id = f.id WHERE fm.meeting_id = meetings.id) AS folders
       FROM meetings WHERE 1${inScope('id')} ORDER BY started_at DESC, id DESC`).all(...args) as Row[]
-    const scopedRows = rows.filter(r => {
-      const attendees = (JSON.parse(String(r.attendees)) as Person[]).map(searchPersonKey)
-      return people.every(p => attendees.includes(searchPersonKey(p)))
-    })
     const tokens = (text: string) => text.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
-    const phrase = words.join(' ')
-    const hasPhrase = (text: string) => words.length > 1 && ` ${tokens(text).join(' ')} `.includes(` ${phrase} `)
-    const matchScore = (text: string, word: string, prefix: boolean, fuzzy: boolean, score: number) => {
-      const have = tokens(text)
-      if (have.some(w => CJK.test(word) ? w.includes(word) : w === word || (prefix && w.startsWith(word)))) return score
-      return fuzzy && have.some(w => oneEdit(word, w)) ? score - 1 : 0
+    const score = (tokens: string[], word: string, prefix: boolean, value: number, fuzzy = true) => {
+      if (tokens.some(w => CJK.test(word) ? w.includes(word) : w === word || (prefix && w.startsWith(word)))) return value
+      return fuzzy && tokens.some(w => oneEdit(word, w)) ? value - 1 : 0
     }
-    const found = new Map(scopedRows.map(r => {
-      const title = String(r.title), attendees = (JSON.parse(String(r.attendees)) as Person[]).map(p => p.name).join(' '), folders = String(r.folders ?? '')
-      const fields = [[title, 40, true], [attendees, 30, true], [folders, 30, false]] as const
-      const scores = words.map((w, i) => Math.max(0, ...fields.map(([text, score, fuzzy]) => matchScore(text, w, i === words.length - 1, fuzzy, score))))
-      return [String(r.id), { scores, bonus: fields.some(([text]) => hasPhrase(text)) ? 5 : 0, parts: [] as SnippetPart[], snippetScore: 0 }]
-    }))
+    const content = [
+      { field: 'mine', table: 'notes', column: 'mine', index: 0 },
+      { field: 'summary', table: 'notes', column: 'enhanced', index: 1 },
+      { field: 'transcript', table: 'segments', column: 'text', index: 0 },
+    ] as const
+    type Source = typeof content[number]
+    type Passage = { source: Source; term: string; pairs?: string[] }
+    const found = new Map<string, { scores: number[]; tier: number; passage?: Passage }>()
+    for (const row of rows) {
+      const guests = (JSON.parse(String(row.attendees)) as Person[]).filter(p => !isRoom(p)).map(resolve)
+      const withPeople = people.every(p => guests.includes(p))
+      if (!withPeople || options.companies?.length && !guests.some(p => options.companies!.includes(companyDomain(p)))) continue
+      const title = tokens(String(row.title))
+      const attendees = tokens(guests.map(p => `${p.name} ${p.email ?? ''}`).join(' '))
+      const folders = tokens(String(row.folders ?? ''))
+      const scores = words.map((w, i) => {
+        const prefix = i === words.length - 1
+        const titleScore = score(title, w, prefix, 40)
+        if (options.field) return options.field === 'title' ? titleScore : 0
+        return Math.max(titleScore, score(attendees, w, prefix, 30), score(folders, w, prefix, 30, false))
+      })
+      const allIn = (field: string[]) => words.length && words.every((w, i) => score(field, w, i === words.length - 1, 1, false))
+      const tier = !options.field || options.field === 'title' ? allIn(title) ? 0 : allIn(attendees) ? 1 : 2 : 2
+      found.set(String(row.id), { scores, tier })
+    }
+    // Collect matching IDs first. Only the requested page needs snippet text or hydrated meeting cards.
+    const sourceSql = (source: Source, pairs?: string[]) => {
+      const { table, column } = source
+      const fts = table + '_fts'
+      const visible = table === 'segments' ? ' AND r.hidden = 0' : ''
+      return pairs ? `FROM ${table} r WHERE ${pairs.map(() => `instr(r.${column}, ?) > 0`).join(' AND ')}${visible}`
+        : `FROM ${fts} JOIN ${table} r ON r.id = ${fts}.rowid WHERE ${fts} MATCH ?${visible}`
+    }
     words.forEach((word, i) => {
-      const fts = `"${word}"${i === words.length - 1 ? '*' : ''}`
-      // Use the existing text indexes per word, then intersect at meeting level rather than within one field or line.
-      const hits = this.db.prepare(`SELECT meeting_id, snippet, score, MIN(rank) FROM (
-        SELECT n.meeting_id, snippet(notes_fts, -1, '${OPEN}', '${CLOSE}', '…', 24) AS snippet, 20 AS score, notes_fts.rank AS rank
-          FROM notes_fts JOIN notes n ON n.id = notes_fts.rowid WHERE notes_fts MATCH ?${inScope('n.meeting_id')}
-        UNION ALL
-        SELECT s.meeting_id, snippet(segments_fts, 0, '${OPEN}', '${CLOSE}', '…', 24), 10, segments_fts.rank
-          FROM segments_fts JOIN segments s ON s.id = segments_fts.rowid WHERE segments_fts MATCH ? AND s.hidden = 0${inScope('s.meeting_id')}
-      ) GROUP BY meeting_id, score`).all(fts, ...args, fts, ...args) as Row[]
-      const add = (id: string, parts: SnippetPart[], score: number) => {
-        const hit = found.get(id)
-        if (!hit) return
-        hit.scores[i] = Math.max(hit.scores[i], score)
-        if (score > hit.snippetScore) { hit.parts = parts; hit.snippetScore = score }
-      }
-      for (const r of hits) add(String(r.meeting_id), partsOf(String(r.snippet)), Number(r.score))
-      // FTS treats CJK runs as one token; retain matching inside those runs.
-      if (CJK.test(word)) {
-        const pairs = pairsOf([word])
-        const where = (col: string) => pairs.map(() => `instr(${col}, ?) > 0`).join(' AND ')
-        for (const r of this.db.prepare(`SELECT meeting_id, coalesce(enhanced, '') || char(10) || mine AS text FROM notes
-          WHERE ${where("coalesce(enhanced, '') || char(10) || mine")}${inScope('meeting_id')}`).all(...pairs, ...args) as Row[]) add(String(r.meeting_id), around(String(r.text), pairs), 20)
-        for (const r of this.db.prepare(`SELECT meeting_id, text FROM segments WHERE hidden = 0 AND ${where('text')}${inScope('meeting_id')}`).all(...pairs, ...args) as Row[]) add(String(r.meeting_id), around(String(r.text), pairs), 10)
+      for (const source of content) {
+        if (options.field && options.field !== source.field) continue
+        const term = `${source.column}: "${word}"${i === words.length - 1 ? '*' : ''}`
+        const collect = (pairs?: string[]) => {
+          const ids = this.db.prepare(`SELECT DISTINCT r.meeting_id ${sourceSql(source, pairs)}${inScope('r.meeting_id')}`)
+          for (const r of ids.iterate(...(pairs ?? [term]), ...args)) {
+            const hit = found.get(String(r.meeting_id))
+            if (!hit) continue
+            const value = source.field === 'transcript' ? 10 : 20
+            hit.scores[i] = Math.max(hit.scores[i], value)
+            if (!hit.passage || hit.passage.source.field === 'transcript' && value > 10) hit.passage = { source, term, pairs }
+          }
+        }
+        collect()
+        if (CJK.test(word)) collect(pairsOf([word]))
       }
     })
-    if (words.length > 1) {
-      const exact = `"${phrase}"`
-      const phrases = this.db.prepare(`
-        SELECT n.meeting_id FROM notes_fts JOIN notes n ON n.id = notes_fts.rowid WHERE notes_fts MATCH ?${inScope('n.meeting_id')}
-        UNION
-        SELECT s.meeting_id FROM segments_fts JOIN segments s ON s.id = segments_fts.rowid WHERE segments_fts MATCH ? AND s.hidden = 0${inScope('s.meeting_id')}
-      `).all(exact, ...args, exact, ...args) as Row[]
-      for (const r of phrases) { const hit = found.get(String(r.meeting_id)); if (hit) hit.bonus = 5 }
-    }
-    return scopedRows.map(r => {
-      const hit = found.get(String(r.id))!
-      return { ...hitOf(String(r.id), hit.parts), score: hit.scores.reduce((a, b) => a + b, 0) + hit.bonus,
-        matches: hit.scores.every(s => s > 0), confident: hit.scores.every(s => s >= 29) }
-    }).filter(h => h.matches).sort((a, b) => b.score - a.score).slice(0, limit)
-      .map(({ meetingId, snippet, parts, confident }) => ({ meetingId, snippet, parts, confident }))
+    const matches = [...found].filter(([, hit]) => hit.scores.every(s => s > 0))
+    // The metadata scan supplies newest first (then ID) within each stable tier.
+    if (!options.newest) matches.sort((a, b) => a[1].tier - b[1].tier)
+    const start = options.offset ?? 0
+    const hits = matches.slice(start, start + limit).map(([id, { scores, passage }]) => {
+      let parts: SnippetPart[] = []
+      if (passage) {
+        const { source, term, pairs } = passage
+        const snippet = pairs ? `r.${source.column}` : `highlight(${source.table}_fts, ${source.index}, '${OPEN}', '${CLOSE}')`
+        const order = pairs ? 'r.id' : `${source.table}_fts.rank, r.id`
+        const row = this.db.prepare(`SELECT ${snippet} AS snippet ${sourceSql(source, pairs)} AND r.meeting_id = ? ORDER BY ${order} LIMIT 1`)
+          .get(...(pairs ?? [term]), id)
+        if (row) parts = pairs ? around(String(row.snippet), pairs) : partsOf(String(row.snippet))
+      }
+      return { ...hitOf(id, parts), confident: scores.every(s => s >= 29), snippetField: passage?.source.field }
+    })
+    return { hits, total: matches.length }
   }
 
   /**

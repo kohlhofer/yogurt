@@ -9,6 +9,7 @@
 .settings-group { border:1px solid var(--line);border-radius:12px;background:var(--float);box-shadow:0 1px 2px #00000006,inset 0 1px 0 #ffffff05; }
 .settings-row { position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:18px;min-height:76px;padding:18px 20px; }
 .settings-row+.settings-row::before,
+.settings-group>.settings-row+.loading-content .settings-row::before,
 .settings-group>.loading-content+.settings-row::before,
 .settings-group>.loading-content+.loading-content .settings-row::before,
 .settings-calendar-list .settings-row::before { content:"";position:absolute;inset-block-start:0;inset-inline:20px;height:1px;background:var(--line);pointer-events:none; }
@@ -542,8 +543,8 @@ button.settings-row:focus-visible { --arrow-offset:2px;background-color:var(--ro
 
 @container (max-width:500px) { .granola-methods { padding-inline:12px; } }
 
-.settings-models-heading { display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:0 12px;margin:32px 0 12px; }
-.settings-models-heading .settings-section-heading { margin:0; }
+.settings-models-heading,.dictation-history-head { display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:0 12px;margin:32px 0 12px; }
+.settings-models-heading .settings-section-heading,.dictation-history-head .settings-section-heading { margin:0; }
 .settings-model-size { font-variant-numeric:tabular-nums; }
 .settings-model-name { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .settings-model-row .settings-action { white-space:nowrap; }

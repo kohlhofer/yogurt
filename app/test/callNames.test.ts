@@ -111,7 +111,7 @@ describe('Zoom tiles', () => {
     expect(readCall('zoom', zoomTiles(
       'Alex Morgan, Computer audio muted, Video on',
       'Dana Smith, Computer audio unmuted, Video on, Reaction: Raise hand',
-    )!)).toEqual({ speaking: [], participants: ['Alex Morgan', 'Dana Smith'], me: null })
+    )!)).toMatchObject({ speaking: [], participants: ['Alex Morgan', 'Dana Smith'], me: null })
   })
 
   it('a tile with a reaction and the active-speaker mark still reads as talking, in either order', () => {
@@ -122,9 +122,48 @@ describe('Zoom tiles', () => {
 
   // "No audio connected" was 170 of 1744 tiles read on a real call: someone who never joined audio is in it as much
   // as the muted and unmuted people, and dropping them broke the counts the same way the reaction did
+  // Zoom 7.2.5 marks nobody as talking any more, in gallery or speaker view (#230; measured on a live 7.2.5 call: tiles
+  // and the participants panel say only name, audio and video). A muted person can't be heard, so with exactly one
+  // other person unmuted, the other side's sound is theirs, as in Teams meetings.
+  describe('nobody marked talking (Zoom 7.2.5)', () => {
+    const call = (...others: string[]) => zoomTiles('Christian Mathiesen, Computer audio muted, Video off', ...others)!
+    it('the one other person unmuted is the one talking', () => {
+      expect(readCall('zoom', call('Eric Brownrout, Computer audio unmuted, Video on', 'Ann Lee, Computer audio muted, Video off'), { myNames: ['Christian Mathiesen'] }))
+        .toMatchObject({ speaking: ['Eric Brownrout'], participants: ['Christian Mathiesen', 'Eric Brownrout', 'Ann Lee'], me: null, byMute: true })
+    })
+    it('two others unmuted, or one whose audio Zoom does not say, name nobody', () => {
+      const me = { myNames: ['Christian Mathiesen'] }
+      expect(readCall('zoom', call('Eric Brownrout, Computer audio unmuted, Video on', 'Ann Lee, Computer audio unmuted, Video off'), me).speaking).toEqual([])
+      expect(readCall('zoom', call('Eric Brownrout, Computer audio unmuted, Video on', 'Bo Park, No audio connected, Video off'), me).speaking).toEqual([])
+    })
+    it('without knowing which tile is mine, nobody is named by mute', () => {
+      expect(readCall('zoom', call('Eric Brownrout, Computer audio unmuted, Video on', 'Ann Lee, Computer audio muted, Video off')).speaking).toEqual([])
+    })
+    it('a real active-speaker mark still wins over mute', () => {
+      expect(readCall('zoom', call('Eric Brownrout, Computer audio unmuted, Video on', 'Ann Lee, Computer audio unmuted, Video off, Active speaker'), { myNames: ['Christian Mathiesen'] }))
+        .toMatchObject({ speaking: ['Ann Lee'], participants: ['Christian Mathiesen', 'Eric Brownrout', 'Ann Lee'], me: null })
+    })
+  })
+
+  // The participants panel lists the waiting room above the meeting, each under a group row ("Waiting Room (1)",
+  // "In the Meeting (2)"). Read as people, a call of two read as four for its first minute (a live 7.2.5 call), and
+  // a call of two that looks like four names nobody.
+  it('the waiting room and the panel group rows are not people in the call', () => {
+    const row = (id: string, text: string): AxNode => ({ r: 'AXRow', k: [{ r: 'AXCell', i: id, k: [{ r: 'AXStaticText', v: text }] }] })
+    const windows = [{ id: 'zm.meeting.window.main', tree: { r: 'AXWindow', k: [
+      { r: 'AXTabGroup', d: 'Christian Mathiesen, Computer audio muted', k: [{ r: 'AXOutline', d: 'Participants list', k: [
+        row('ZMHCTableItemType_WAITINGLIST_Group', 'Waiting Room (1)'),
+        row('ZMHCTableItemType_WAITINGLIST', 'Eric Brownrout'),
+        row('ZMHCTableItemType_PANELIST_Group', 'In the Meeting (1)'),
+        row('ZMHCTableItemType_PANELIST', 'Christian Mathiesen (Host, me)'),
+      ] }] },
+    ] } }] as WatchLine['windows']
+    expect(readCall('zoom', windows!)).toMatchObject({ speaking: [], participants: ['Christian Mathiesen'], me: 'Christian Mathiesen' })
+  })
+
   it('a person who never connected their audio is a person in the call', () => {
     expect(readCall('zoom', zoomTiles('Alex Morgan, Computer audio muted, Video on', 'Bo Park, No audio connected, Video off')!))
-      .toEqual({ speaking: [], participants: ['Alex Morgan', 'Bo Park'], me: null })
+      .toMatchObject({ speaking: [], participants: ['Alex Morgan', 'Bo Park'], me: null })
   })
 })
 

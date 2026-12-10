@@ -114,6 +114,7 @@ export function hookGranola(d: {
         else {
           const args = await item.read()
           operation?.signal.throwIfAborted()
+          if (item.folders?.length) args.folders = item.folders
           const id = String(args.source_id).slice('granola:'.length)
           args.source_id = known.get(id) ?? args.source_id
           // One odd person never costs the whole meeting.
@@ -227,7 +228,14 @@ export function hookGranola(d: {
   handle('api', () => job('key', 'importing', async () => {
     if (!preview) throw new Refusal(t("Use a Granola API key with access to your notes."))
     const api = granolaApi(savedKey(), undefined, undefined, operation?.signal)
-    await importItems(preview.map(note => ({ title: note.title, read: () => api.read(note.id) })))
+    // Folders are a bonus: a key that can't list them still brings every meeting in.
+    let folders = new Map<string, string[]>()
+    try { folders = await api.folders() }
+    catch (e) {
+      operation?.signal.throwIfAborted()
+      console.warn('GRANOLA folders not imported', e instanceof Error ? e.message : e)
+    }
+    await importItems(preview.map(note => ({ title: note.title, folders: folders.get(note.id), read: () => api.read(note.id) })))
   }))
   handle('csv', input => job('csv', 'importing', async () => {
     if (typeof input !== 'string' || Buffer.byteLength(input) > GRANOLA_CSV_BYTES) throw new Refusal(t('Choose a CSV file under 128 MB.'))

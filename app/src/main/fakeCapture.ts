@@ -1,3 +1,4 @@
+import { pcmLevel } from '../shared/speechWave'
 import { EventEmitter } from 'node:events'
 import { existsSync, readFileSync, writeFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
@@ -35,7 +36,6 @@ export function readWav(file: string): Float32Array {
   return new Float32Array(0)
 }
 
-const rms = (xs: Float32Array) => Math.sqrt(xs.reduce((a, x) => a + x * x, 0) / (xs.length || 1))
 /** float samples → 16-bit PCM mono wav */
 export function wavOf(chunks: Float32Array[], rate = RATE): Buffer {
   const n = chunks.reduce((a, c) => a + c.length, 0)
@@ -47,8 +47,6 @@ export function wavOf(chunks: Float32Array[], rate = RATE): Buffer {
   for (const c of chunks) for (const x of c) { b.writeInt16LE(Math.round(Math.max(-1, Math.min(1, x)) * 32767), off); off += 2 }
   return b
 }
-
-const level = (xs: Float32Array) => Math.max(0, Math.min(1, (20 * Math.log10(rms(xs) + 1e-9) + 60) / 60))
 
 /**
  * fake Apple speech (YOGURT_FAKE_SPEECH=1), sent the way SpeechTranscriber sends it: a volatile reading as one run that
@@ -149,7 +147,7 @@ export function fakeCaptureProc(meetingDir: string, startMs = 0, o: { speech?: b
         const src = audio[track], from = sent - count
         const samples = new Float32Array(count)
         if ((track === 'them' || !muted) && from < src.length) samples.set(src.subarray(from, Math.min(sent, src.length)))
-        lv[track] = level(samples)
+        lv[track] = pcmLevel(samples)
         played[track].push(samples)
         if (track === 'me' && muted) continue
         stdout.write(encodeFrame({ t: 'pcm', track, ms, samples }))

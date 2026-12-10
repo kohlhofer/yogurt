@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { recordingSpeech, silentSpeech } from '../shared/speechWave'
 import { BrowserWindow, ipcMain, Notification, screen } from 'electron'
 import { join } from 'node:path'
@@ -5,11 +6,11 @@ import type { Meeting } from './store'
 import { NOTICE_OPEN_MS, WidgetModel } from './widgetModel'
 import { onRecordingEvent, recordingFinished } from './capture'
 import { onMeetingChange, onMeetingStart, onMeetingStop, stopSavePending } from './meeting'
-import { micIsOff, type WidgetView } from '../shared/types'
+import { micIsOff, type RecordingIndicator } from '../shared/types'
 import { floatingType, floatOverFullScreen } from './float'
 import { isFake } from './paths'
 import { t, onLanguage } from '../shared/i18n'
-import { widgetLayout, widgetDragLayout, widgetRestLayout, widgetSizedPill, widgetContains, type WidgetSurface, type WidgetLayout } from '../shared/widgetMorph'
+import { MAX_WIDGET_SURFACE, notchLayout, type DisplayNotch, widgetLayout, widgetDragLayout, widgetRestLayout, widgetSizedPill, widgetContains, type WidgetSurface, type WidgetLayout } from '../shared/widgetMorph'
 
 const BACKGROUND = process.env.YOGURT_BACKGROUND === '1'
 const FIRST_W = 79, FIRST_H = 42
@@ -27,15 +28,21 @@ function fit(bounds: Electron.Rectangle): Electron.Rectangle {
   }
 }
 
+function initialPill(area: Electron.Rectangle) {
+  return { x: area.x + area.width - lastWidth - 12, y: Math.round(area.y + area.height * 0.38), width: lastWidth, height: FIRST_H }
+}
+
 function createWindow(os = 'darwin'): BrowserWindow {
   // the display the person is working on (the mouse is there), not always the main one
   const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
-  const bounds = fit({ width: lastWidth, height: FIRST_H, ...(lastPosition ?? { x: workArea.x + workArea.width - FIRST_W - 12, y: Math.round(workArea.y + workArea.height * 0.38) }) })
+  const bounds = fit({ ...initialPill(workArea), ...lastPosition })
   lastPosition = { x: bounds.x, y: bounds.y }
   const w = new BrowserWindow({
     ...widgetLayout(bounds, screen.getDisplayMatching(bounds).workArea).bounds,
     // One open-sized window avoids native resizing during the morph; transparent space passes clicks through.
     type: floatingType(os, 'panel', false),
+    // A frameless Mac panel can enter the menu bar only with unconstrained placement.
+    enableLargerThanScreen: os === 'darwin',
     // CSS owns the outline; macOS corner clipping cuts through its border.
     frame: false, transparent: true, roundedCorners: false, hasShadow: false, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false,
     skipTaskbar: true, focusable: false, acceptFirstMouse: true, show: false,
@@ -62,9 +69,11 @@ const broadcast = (channel: string, v: unknown) => { for (const w of BrowserWind
 
 /**
  * The recording-only pill grows into its transcript and warning. Finished
- * meetings use a native notification; paused meetings keep no floating surface.
+ * meetings use a native notification. The notch stays visible while paused and while the recording finishes.
  */
-export function createWidget(d: { open(meetingId: string): void; stop(meetingId: string): void; foreground(): boolean; showRecordingPill?(): boolean; os?: string
+export function createWidget(d: { open(meetingId: string): void; stop(meetingId: string): void; foreground(): boolean; recordingIndicator?(): RecordingIndicator; notch?(): DisplayNotch | null; os?: string
+  /** the pill or notch came on or went off screen (onScreen): the menu bar leaves its timer to it */
+  onScreenChanged?(): void
   /** the computer the windows are made for (a Mac's panel, a tool window elsewhere) */
   windowOs?: string
   /** the computer Yogurt really runs on (tests pass one) */
@@ -96,6 +105,10 @@ export function createWidget(d: { open(meetingId: string): void; stop(meetingId:
   let notification: Notification | undefined
   /** what a test can see: the window itself is hidden in tests */
   let shown = false
+  /** On screen: shown, and its window up once the first surface is painted (visibilityChanged shows it only then). */
+  const onScreen = () => shown && sized
+  let reported = false
+  const report = () => { if (onScreen() !== reported) { reported = !reported; d.onScreenChanged?.() } }
 
   const hitTest = () => {
     if (!win || win.isDestroyed()) return false
@@ -125,11 +138,26 @@ export function createWidget(d: { open(meetingId: string): void; stop(meetingId:
     hitTest()
   }
 
+  const selectSurface = (choice: RecordingIndicator) => {
+    if (!win || win.isDestroyed()) return
+    const notch = choice === 'notch' ? d.notch?.() ?? null : null
+    const display = notch && screen.getAllDisplays().find(({ id }) => id === notch.displayId)
+    const next = display ? notchLayout(display, notch) : null
+    if (next ? isDeepStrictEqual(next, layout) : !layout?.notch) return
+    // Wait for a hit region from the newly painted surface before accepting clicks.
+    if (!BACKGROUND) win.hide()
+    surface = null; sized = false; pressed = false; dragPosition = null; dragFrame = null; sentPointer = null
+    if (!!layout?.notch !== !!next) win.setAlwaysOnTop(true, next ? 'status' : 'floating', next ? 1 : 0)
+    place(next ?? undefined)
+  }
+
   const visibilityChanged = () => {
     const view = model.view(Date.now())
-    shown = view?.kind === 'recording' && !view.paused && !d.foreground() && d.showRecordingPill?.() !== false
+    const choice = d.recordingIndicator?.() ?? 'pill'
+    selectSurface(choice)
+    shown = !!view && !!win && choice !== 'off' && !d.foreground() && (!!layout?.notch || (view.kind === 'recording' && !view.paused))
     if (!shown) { clearTimeout(pointerTimer); pressed = false; win?.webContents.send('widget:reset') }
-    hitTest(); poll()
+    hitTest(); poll(); report()
     if (!win || win.isDestroyed()) return
     // hidden, it is throttled like any hidden window (its clock, meter and preview pause); floating over other apps it
     // runs freely, which is why the window is made with throttling off
@@ -145,12 +173,12 @@ export function createWidget(d: { open(meetingId: string): void; stop(meetingId:
   const close = () => {
     clearTimeout(noteTimer)
     shown = false; sized = false; dragPosition = null; dragFrame = null
-    clearTimeout(pointerTimer); surface = null; pressed = false
+    clearTimeout(pointerTimer); surface = null; pressed = false; report()
     screen.removeListener('display-added', displayChanged)
     screen.removeListener('display-removed', displayChanged)
     screen.removeListener('display-metrics-changed', displayChanged)
     const w = win
-    win = undefined
+    win = undefined; layout = null
     if (!w || w.isDestroyed()) return
     w.hide()
     if (retires) { w.webContents.setBackgroundThrottling(true); retired = w }
@@ -170,6 +198,7 @@ export function createWidget(d: { open(meetingId: string): void; stop(meetingId:
   }
 
   onMeetingStart((m) => {
+    if (win && model.view(Date.now())?.kind === 'captured') close()
     speech = silentSpeech
     floors.me.length = floors.them.length = 0
     notifyOnChange = false; notice = null; stopPressed = false
@@ -182,7 +211,12 @@ export function createWidget(d: { open(meetingId: string): void; stop(meetingId:
     model.stop(Date.now())
     notifyOnChange = true
     stoppedHere = stopPressed || d.foreground(); stopPressed = false
-    close(); push()
+    if (layout?.notch) {
+      const stoppingWindow = win
+      const finish = () => { if (win === stoppingWindow && model.view(Date.now())?.kind === 'captured') close() }
+      void recordingFinished(m.id).then(finish, finish)
+    } else close()
+    push()
   })
   // renamed in the note while it records
   onMeetingChange((m: Meeting) => {
@@ -238,7 +272,7 @@ export function createWidget(d: { open(meetingId: string): void; stop(meetingId:
     const id = model.meetingId
     if (!id || !owns(e.sender)) return
     shown = false
-    clearTimeout(pointerTimer); pressed = false
+    clearTimeout(pointerTimer); pressed = false; report()
     if (win && !win.isDestroyed()) { win.webContents.send('widget:reset'); hitTest(); win.hide() }
     d.open(id)
   })
@@ -252,7 +286,8 @@ export function createWidget(d: { open(meetingId: string): void; stop(meetingId:
   ipcMain.on('widget:surface', (e, value: unknown) => {
     if (!win || win.isDestroyed() || e.sender !== win.webContents || !value || typeof value !== 'object') return
     const r = value as WidgetSurface
-    if (![r.x, r.y, r.width, r.height, r.radius].every(n => typeof n === 'number' && Number.isFinite(n)) || r.width <= 0 || r.height <= 0 || r.width > 600 || r.height > 600 || r.radius < 0 || r.radius > 100 || Math.abs(r.x) > 600 || Math.abs(r.y) > 600) return
+    if (![r.x, r.y, r.width, r.height, r.radius].every(n => typeof n === 'number' && Number.isFinite(n)) || r.width <= 0 || r.height <= 0 || r.width > MAX_WIDGET_SURFACE || r.height > MAX_WIDGET_SURFACE || r.radius < 0 || r.radius > 100 || Math.abs(r.x) > MAX_WIDGET_SURFACE || Math.abs(r.y) > MAX_WIDGET_SURFACE) return
+    if (!!r.notch !== !!layout?.notch) return
     surface = r; poll()
     // The renderer has painted its first surface before the native window appears.
     if (!sized) { sized = true; visibilityChanged() }
@@ -262,7 +297,7 @@ export function createWidget(d: { open(meetingId: string): void; stop(meetingId:
     pressed = value; poll()
   })
   ipcMain.on('widget:drag', (e, dx: unknown, dy: unknown) => {
-    if (!win || win.isDestroyed() || e.sender !== win.webContents || typeof dx !== 'number' || typeof dy !== 'number' || !Number.isFinite(dx) || !Number.isFinite(dy)) return
+    if (!win || win.isDestroyed() || layout?.notch || e.sender !== win.webContents || typeof dx !== 'number' || typeof dy !== 'number' || !Number.isFinite(dx) || !Number.isFinite(dy)) return
     const from = dragPosition ?? pill
     const x = from.x + dx, y = from.y + dy
     if (!Number.isFinite(x) || !Number.isFinite(y)) return
@@ -289,7 +324,7 @@ export function createWidget(d: { open(meetingId: string): void; stop(meetingId:
     else place()
   })
   ipcMain.on('widget:size', (e, w: unknown, h: unknown) => {
-    if (!win || win.isDestroyed() || !layout || e.sender !== win.webContents || typeof w !== 'number' || !Number.isFinite(w) || w < 60 || w > 340 || h !== FIRST_H || pressed) return
+    if (!win || win.isDestroyed() || !layout || layout.notch || e.sender !== win.webContents || typeof w !== 'number' || !Number.isFinite(w) || w < 60 || w > 340 || h !== FIRST_H || pressed) return
     const next = widgetSizedPill(layout, w)
     if (next.width === pill.width) return
     // Remember the measured pill without moving the native window that contains both shapes.
@@ -301,11 +336,14 @@ export function createWidget(d: { open(meetingId: string): void; stop(meetingId:
   })
   const displayChanged = () => {
     if (!win || win.isDestroyed()) return
-    pill = fit(pill); lastPosition = { x: pill.x, y: pill.y }; place()
+    pill = fit(pill); lastPosition = { x: pill.x, y: pill.y }
+    if (!layout?.notch) place()
+    visibilityChanged()
   }
 
   return {
     visibilityChanged,
+    onScreen,
     owns,
     elapsed: () => model.view(Date.now())?.elapsedMs ?? 0,
     /** the recording is about to stop because its call ended: the finished card says so */
@@ -313,7 +351,12 @@ export function createWidget(d: { open(meetingId: string): void; stop(meetingId:
     /** The same actual transcript events used by the main note, delivered to the recorder. */
     transcript: (channel: string, value: unknown) => { if (win && !win.isDestroyed()) win.webContents.send(channel, value) },
     /** for tests: what the widget would show, and where it sits */
-    snapshot: (): { visible: boolean; view: WidgetView | null; notice: typeof notice; bounds: Electron.Rectangle | null; workArea: Electron.Rectangle } =>
-      ({ visible: shown, view: model.view(Date.now()), notice, bounds: win && !win.isDestroyed() ? { ...pill } : null, workArea: (win && !win.isDestroyed() ? screen.getDisplayMatching(pill) : screen.getDisplayNearestPoint(screen.getCursorScreenPoint())).workArea }),
+    snapshot: () => {
+      const painted = surface?.notch ? surface : layout?.pill
+      const bounds = layout?.notch && painted ? { x: layout.bounds.x + painted.x, y: layout.bounds.y + painted.y, width: painted.width, height: painted.height } : pill
+      const active = win && !win.isDestroyed()
+      return { visible: shown, view: model.view(Date.now()), notice, bounds: active ? { ...bounds } : null,
+        workArea: (active ? screen.getDisplayMatching(bounds) : screen.getDisplayNearestPoint(screen.getCursorScreenPoint())).workArea }
+    },
   }
 }

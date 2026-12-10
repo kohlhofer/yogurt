@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { openStore } from '../src/main/store'
+import { openStore, type Person } from '../src/main/store'
 import { attendeeSuggestions } from '../src/shared/searchPeople'
 
 it('ranks saved attendees by most recent meeting and resolves remembered names', () => {
@@ -9,11 +9,34 @@ it('ranks saved attendees by most recent meeting and resolves remembered names',
     const newer = { name: 'Guest Beta', email: 'beta@example.test' }
     const create = (startedAt: number, attendees: typeof older[]) => store.createMeeting({ title: 'Planning', startedAt,
       endedAt: startedAt + 1, eventId: null, app: null, attendees, state: 'done' })
-    create(1, [older]); create(2, [newer]); create(3, [newer])
+    create(1, [older]); create(2, [older]); create(3, [newer])
     const known = store.searchPeople()
     expect(attendeeSuggestions('Gue', known, [], '')).toEqual([newer, older])
     expect(attendeeSuggestions('Guest Beta', known, [], '')).toEqual([newer])
     expect(attendeeSuggestions('beta@', known, [], '')).toEqual([newer])
+  } finally { store.close() }
+})
+
+it('keeps recent attendees ahead of older shared-name identities after the current invitees', () => {
+  const store = openStore(':memory:')
+  try {
+    const recent = { name: 'Guest Recent', email: 'recent@example.test' }
+    const older = { name: 'Guest Older', email: 'older@example.test' }
+    const bare = { name: 'Guest Shared', email: null }
+    const first = { ...bare, email: 'first@example.test' }, second = { ...bare, email: 'second@example.test' }
+    const invitee = { name: 'Guest Invitee', email: 'invitee@example.test' }
+    const calendar = { name: 'Guest Calendar', email: 'calendar@example.test' }
+    const create = (startedAt: number, attendees: Person[]) => store.createMeeting({ title: 'Planning', startedAt,
+      endedAt: startedAt + 1, eventId: null, app: null, attendees, state: 'done' })
+    create(1, [older, second]); create(2, [recent, bare]); create(3, [])
+    const events = [
+      { id: 'current', title: 'Planning', start: 4, end: 5, url: null, attendees: [invitee, first] },
+      { id: 'other', title: 'Other event', start: 5, end: 6, url: null, attendees: [calendar] },
+    ]
+    const known = store.searchPeople()
+    expect(attendeeSuggestions('Guest', known, [], 'Owner Example', events, 'current')).toEqual([invitee, first, recent, older, second])
+    expect(attendeeSuggestions('Guest Shared', known, [], 'Owner Example', events, 'current')).toEqual([first, second])
+    expect(attendeeSuggestions('Guest Shared', known, [first], 'Owner Example', events, 'current')).toEqual([second])
   } finally { store.close() }
 })
 

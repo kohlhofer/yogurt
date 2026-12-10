@@ -94,6 +94,22 @@ describe('folders', () => {
     expect(s.foldersOf(m.id).map((x) => x.name)).toEqual(['Board'])
   })
 
+  it('counts direct memberships outside Trash for the sidebar and search', () => {
+    const s = fresh(), parent = s.createFolder('Print'), other = s.createFolder('Print proofs')
+    const shared = meeting(s, 'Shared review', 10), proof = meeting(s, 'Proof review', 20)
+    s.addToFolder(parent.id, shared.id)
+    s.addToFolder(other.id, shared.id)
+    s.addToFolder(other.id, proof.id)
+    const counts = () => s.folders().map(f => f.count)
+    expect(counts()).toEqual([1, 2])
+    s.trashMeeting(shared.id)
+    expect(counts()).toEqual([0, 1])
+    expect(s.folderMeetingIds(parent.id)).toEqual([])
+    expect(s.folderMeetingIds(other.id)).toEqual([proof.id])
+    s.restoreMeeting(shared.id)
+    expect(counts()).toEqual([1, 2])
+  })
+
   it('gives the meetings in a folder newest first, as ids for Chat and as cards for its page', () => {
     const s = fresh()
     const old = meeting(s, 'Old', 1000), mid = meeting(s, 'Mid', 2000), out = meeting(s, 'Elsewhere', 3000), last = meeting(s, 'New', 4000)

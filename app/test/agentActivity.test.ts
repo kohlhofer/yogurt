@@ -75,7 +75,7 @@ it('keeps working between tool calls and while writing, stopping only at a termi
 })
 it('uses native keyboard disclosures and existing reduced motion, without idle clocks, forced scroll or new animation', () => {
   const src = readFileSync(new URL('../src/renderer/src/components/AgentActivity.tsx', import.meta.url), 'utf8')
-  const css = readFileSync(new URL('../src/renderer/src/workspace.css', import.meta.url), 'utf8').split('.agent-activity {')[1]
+  const css = readFileSync(new URL('../src/renderer/src/workspace.css', import.meta.url), 'utf8').match(/[^{}]*\.agent-[^{}]*\{[^{}]*\}/g)!.join('\n')
   expect(src).not.toMatch(/scrollIntoView|open=|onKeyDown/)
   expect(src).toContain('if (!running) return')
   expect(src).toContain('clearInterval(timer)')

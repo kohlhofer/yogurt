@@ -33,3 +33,9 @@ export async function fakeTranscribe(c: Chunk, o?: { partial?: boolean }, prompt
     : !overlaps ? near.text : words.filter((_, i) => { const at = near.at + (i + 0.5) / words.length * (near.end - near.at); return at >= c.startMs && at < endMs }).join(' ')
   return text ? [{ track: c.track, startMs: c.startMs, endMs, text }] : []
 }
+
+/** fake mode's dictation: a fixed sentence, longer the longer the person talked, so tests can see it grow */
+export async function fakeDictation(samples: Float32Array): Promise<string> {
+  const words = 'please send the quarterly report to frigade before thursday and book the design review for next week'.split(' ')
+  return words.slice(0, Math.max(2, Math.min(words.length, Math.round(samples.length / 16000 * 3)))).join(' ')
+}

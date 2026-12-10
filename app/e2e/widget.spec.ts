@@ -154,7 +154,10 @@ test('each visible recorder frame fits its contents across hover, mute and unmut
         const wave = el.querySelector('[data-testid=widget-wave]')!.getBoundingClientRect()
         if (!moving && !open && divider && Math.abs(divider.left - wave.right - 12) > 0.01) errors.add('badge gap')
         if (mark.right > wave.left + 0.5) errors.add('mark overlaps bars')
-        for (const box of [mark, wave]) if (box.left < bounds.left - .5 || box.right > bounds.right + .5 || box.top < bounds.top - .5 || box.bottom > bounds.bottom + .5) errors.add('header clipped')
+        for (const [name, box] of [['mark', mark], ['wave', wave]] as const) {
+          const over = Math.max(bounds.left - box.left, box.right - bounds.right, bounds.top - box.top, box.bottom - bounds.bottom)
+          if (over > .5) errors.add(`header clipped: ${name} by ${over.toFixed(2)}px, ${label}${moving ? ', moving' : ''}`)
+        }
         if (!moving && timer && ((getComputedStyle(timer).opacity !== '0') !== open)) errors.add('timer visibility')
         if (divider && timer) {
           const badge = el.querySelector('.widget-mic-off')!.getBoundingClientRect(), clock = timer.getBoundingClientRect()

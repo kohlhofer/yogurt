@@ -15,7 +15,8 @@ import { whisperLanguage, type Spoken } from '../../shared/spoken'
 import { basename, dirname, join } from 'node:path'
 import { createWhisperServer, parakeetServerPath, recoverer, vadModelPath, whisperServerPath, type WhisperServer } from './server'
 import { clipStart, hearsClip } from './speedCheck'
-import { createTranscriber, type Line, type Target, type Transcribe } from './transcribe'
+import { MissingDictationModel } from '../../shared/dictation'
+import { createParakeetReader, createTranscriber, type Line, type Target, type Transcribe } from './transcribe'
 import { engineFor, parakeetCovers } from './parakeet'
 import { meetingWords, respell, whisperPrompt } from '../vocab'
 import type { TranscriptPartial } from '../../shared/types'
@@ -155,6 +156,62 @@ export function meetingLanguage(id: string): string | null {
 }
 
 /** How long whisper-server stays up after the last meeting's transcript is done: back-to-back meetings skip the load */
+/** what hookTranscription was given: dictation reads with the same models and servers */
+let dictationDeps: Pick<Parameters<typeof hookTranscription>[0], 'modelPath' | 'parakeet' | 'pidFile' | 'server'> | undefined
+
+/**
+ * Dictation (main/dictation): reads a short clip with the engine a meeting would use. Parakeet where it covers the
+ * spoken language (about 0.3 s for 10 s of speech on an M-series Mac), whisper otherwise, prompted with the person's
+ * own words. The servers are shared with meetings and let go after the same idle time.
+ */
+export async function readDictation(samples: Float32Array, o: { signal?: AbortSignal; words: string[] }): Promise<string> {
+  if (isFake()) return (await import('./fake')).fakeDictation(samples)
+  const p = dictationDeps
+  const model = p?.modelPath()
+  if (!p || !model) throw new MissingDictationModel()
+  const told = whisperLanguage(spokenNow())
+  const pk = parakeetTrouble ? undefined : p.parakeet?.()
+  const pidBeside = (name: string) => (p.pidFile ? join(dirname(p.pidFile), name) : undefined)
+  // A meeting is being transcribed: dictation borrows its servers as they are. Asking for a different model would stop
+  // the meeting's server (one that moved to a smaller model when the computer fell behind), and restarting one after a
+  // slow read would cut the meeting's own requests short.
+  const meeting = sessions.size > 0
+  const borrow = (slot: Slot, make: () => WhisperServer) => (meeting && servers.get(slot)?.srv) || make()
+  const recover = (srv: WhisperServer) => meeting ? async () => false : (reason: 'gone' | 'timeout', used?: string) => recoverer(srv)(reason, used)
+  try {
+    if (pk && (!told || parakeetCovers(told))) {
+      const srv = borrow('parakeet', () => serverFor(pk.model, pidBeside('parakeet-server.pid'), p.server, { slot: 'parakeet' }))
+      const read = createParakeetReader({ url: () => srv.url(), recover: recover(srv) }, { signal: o.signal })
+      const r = await read({ track: 'me', startMs: 0, samples })
+      // Multi-language and it sounds like a language Parakeet doesn't know: whisper reads it
+      // silence or a word or two says nothing about the language: whisper (a much bigger model) isn't started for it
+      if (!(r.flagged && !told && r.text.trim().split(/\s+/).length > 3)) return r.said || r.text
+    }
+    const srv = borrow('whisper', () => serverFor(model, p.pidFile, p.server))
+    const read = createTranscriber({ url: () => srv.url(), recover: recover(srv), signal: o.signal,
+      prompt: () => whisperPrompt({ title: '', names: [], companies: [], jargon: o.words }), language: () => told })
+    return (await read({ track: 'me', startMs: 0, samples })).map((l) => l.text.trim()).filter(Boolean).join(' ')
+  } finally { armServerIdle() }
+}
+
+/**
+ * Dictation's press: starts the model readDictation will use, so it loads while the person talks rather than after.
+ * undefined when it is loaded already (or a meeting's servers will be borrowed); else settles once it is.
+ */
+export function warmDictation(): Promise<void> | undefined {
+  const p = dictationDeps
+  const model = p?.modelPath()
+  if (isFake() || !p || !model || sessions.size > 0) return undefined
+  const told = whisperLanguage(spokenNow())
+  const pk = parakeetTrouble ? undefined : p.parakeet?.()
+  const pidBeside = (name: string) => (p.pidFile ? join(dirname(p.pidFile), name) : undefined)
+  const srv = pk && (!told || parakeetCovers(told))
+    ? serverFor(pk.model, pidBeside('parakeet-server.pid'), p.server, { slot: 'parakeet' })
+    : serverFor(model, p.pidFile, p.server)
+  if (srv.ready) return undefined
+  return srv.url().then(() => undefined).finally(armServerIdle)
+}
+
 export const SERVER_IDLE_MS = 10 * 60_000
 let idleTimer: NodeJS.Timeout | undefined
 let idleMs = SERVER_IDLE_MS
@@ -264,6 +321,7 @@ export function hookTranscription(p: {
   void loadAec3()
   queuedListener = p.queued
   spokenNow = p.spoken ?? (() => 'en')
+  dictationDeps = p
   if (p.speech && appleSpeechAvailable(p.speech.host)) {
     const sp = p.speech
     speechDeps = { ui: sp.ui, last: sp.last, install: sp.install ?? ((l) => installSpeechLocale(sp.binary, l)) }

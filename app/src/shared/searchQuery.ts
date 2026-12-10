@@ -18,6 +18,9 @@ import { casual as hant } from 'chrono-node/zh/hant'
 import type { ParsedComponents } from 'chrono-node'
 import type { Person } from './types'
 export type SearchDate = { start: number; end: number }
+export const PALETTE_MEETINGS = 5
+export const SEARCH_PAGE_SIZE = 50
+export const SEARCH_FILTER_LIMIT = 20
 export type SearchOptions = { now?: Date; locale?: string; language?: string; people?: Person[]; since?: boolean }
 const stopWords = new Set(['with', 'about', 'from', 'on', 'the', 'a', 'and', 'meeting'])
 export const searchWords = (text: string) => text.toLocaleLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w && !stopWords.has(w))

@@ -140,15 +140,23 @@ export function transcriptDoc(lines: Segment[], o: { gap?: boolean } = {}): PMNo
 
 // ---------- file ----------
 
-/** The Markdown file: title, date and a link to Yogurt, people, a line of its own when given (links to the recording), the notes (and the person's own under them when given), then the transcript with names */
-export function toMarkdownFile(meeting: Meeting, notes: string, segments: Segment[], includeCredit = true, myNotes = '', line = ''): string {
+/** title, date (with a small credit, so whoever it's shared with can find the app) and people: the top of a file or a copied summary */
+function headLines(meeting: Pick<Meeting, 'title' | 'startedAt' | 'attendees'>, includeCredit: boolean): string[] {
   const when = new Date(meeting.startedAt).toLocaleString(language(), { dateStyle: 'long', timeStyle: 'short' })
   const title = meeting.title.replace(/\s+/g, ' ').trim()
-  // a small credit on the date line: whoever the file is shared with can find the app
   const dateLine = includeCredit ? `${when} · ${recordedWith(`[Yogurt](${projectWebsite})`)}` : when
   const head = [`# ${escapeText(title)}`, '', dateLine]
   const people = meeting.attendees.map((a) => a.name.trim()).filter(Boolean)
   if (people.length) head.push('', t('With: {names}', { names: people.join(', ') }))
+  return head
+}
+
+/** A summary to copy, with the meeting's title, date and people on top: pasted elsewhere it still says which meeting */
+export const withHead = (meeting: Pick<Meeting, 'title' | 'startedAt' | 'attendees'>, md: string): string => `${headLines(meeting, false).join('\n')}\n\n${md}`
+
+/** The Markdown file: title, date and a link to Yogurt, people, a line of its own when given (links to the recording), the notes (and the person's own under them when given), then the transcript with names */
+export function toMarkdownFile(meeting: Meeting, notes: string, segments: Segment[], includeCredit = true, myNotes = '', line = ''): string {
+  const head = headLines(meeting, includeCredit)
   if (line) head.push('', line)
   const body = notes.replace(/<\/?mine>/g, '').trim()
   const out = [head.join('\n')]

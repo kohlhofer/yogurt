@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { openStore, type Store } from '../src/main/store'
+import { openStore, type Person, type Store } from '../src/main/store'
+import { searchPeopleIndex } from '../src/main/people'
 
 let store: Store
 beforeEach(() => { store = openStore(':memory:') })
@@ -86,7 +87,7 @@ describe('meeting search', () => {
     expect(ids('meeting with the')).toEqual([])
   })
 
-  it('ranks title, attendee/folder, notes, then transcript; recency breaks ties', () => {
+  it('ranks titles, then attendees, then other matches newest first', () => {
     const title = make('Launch', 1)
     const attendee = make('One', 2, ['Launch'])
     const folderMeeting = make('Two', 3)
@@ -96,17 +97,93 @@ describe('meeting search', () => {
     store.setNotes(notes.id, { mine: 'Launch' })
     const spoken = make('Four', 5)
     transcript(spoken.id, 'Launch')
-    expect(ids('launch')).toEqual([title.id, folderMeeting.id, attendee.id, notes.id, spoken.id])
+    expect(ids('launch')).toEqual([title.id, attendee.id, spoken.id, notes.id, folderMeeting.id])
   })
 
-  it('gives an exact phrase a bonus within a field tier', () => {
+  it('uses recency within each tier even when an older meeting has an exact phrase', () => {
     const phrase = make('Launch planning', 1)
     const separated = make('Planning for launch', 2)
-    expect(ids('launch planning')).toEqual([phrase.id, separated.id])
+    expect(ids('launch planning')).toEqual([separated.id, phrase.id])
     const notePhrase = make('One', 3), noteSeparated = make('Two', 4)
     store.setNotes(notePhrase.id, { mine: 'Launch planning' })
     store.setNotes(noteSeparated.id, { mine: 'Planning for launch' })
-    expect(ids('launch planning')).toEqual([phrase.id, separated.id, notePhrase.id, noteSeparated.id])
+    expect(ids('launch planning')).toEqual([separated.id, phrase.id, noteSeparated.id, notePhrase.id])
+  })
+
+  it('requires all words in the title tier and ranks before applying the limit', () => {
+    const partial = make('Mango', 12)
+    store.setNotes(partial.id, { mine: 'Mango budget' })
+    const full = make('Budget for mango', 1)
+    const attended = make('Planning', 2, ['Budget Mango'])
+    expect(ids('mango budget')).toEqual([full.id, attended.id, partial.id])
+    expect(store.search('mango budget', 1).map(h => h.meetingId)).toEqual([full.id])
+  })
+
+  it('keeps title and attendee tiers above repeated body mentions with one row per meeting', () => {
+    const titleOld = make('Rowan review', 1), titleNew = make('Review with Rowan', 2)
+    const attendeeOld = make('Planning', 3, ['Rowan Vale']), attendeeNew = make('Planning', 4, ['Rowan Vale'])
+    const bodyOld = make('Planning', 10), bodyNew = make('Planning', 11)
+    for (const m of [bodyOld, bodyNew]) {
+      store.setNotes(m.id, { mine: 'Rowan', enhanced: 'Rowan '.repeat(100) })
+      transcript(m.id, 'Rowan'); transcript(m.id, 'Rowan again')
+    }
+    expect(ids('rowan')).toEqual([titleNew.id, titleOld.id, attendeeNew.id, attendeeOld.id, bodyNew.id, bodyOld.id])
+  })
+
+  it('searches attendee email tokens and prefixes and follows edits', () => {
+    const attendee = make('Planning', 1)
+    store.updateMeeting(attendee.id, { attendees: [{ name: 'Mira Finch', email: 'orchard@example.test' }] })
+    const mention = make('Planning', 12)
+    store.setNotes(mention.id, { mine: 'orchard' })
+    expect(ids('orchard')).toEqual([attendee.id, mention.id])
+    expect(ids('orch')).toEqual([attendee.id, mention.id])
+    store.updateMeeting(attendee.id, { attendees: [{ name: 'Mira Finch', email: 'grove@example.test' }] })
+    expect(ids('orchard')).toEqual([mention.id])
+    expect(ids('grove')).toEqual([attendee.id])
+    store.trashMeeting(attendee.id)
+    expect(ids('grove')).toEqual([])
+  })
+
+  it('cleans snippets before cropping without losing matches in links, emphasis or Unicode', () => {
+    const meeting = make('Planning')
+    const markdown = '### **Café** &amp; _pear_\n\n- [**mango**](https://example.test/fruit) &#x1F34B; &nbsp; &#233;'
+    store.setNotes(meeting.id, { enhanced: markdown })
+    const hit = search('mango')[0]
+    expect(hit.snippet).toBe('Café & pear · mango 🍋 é')
+    expect(hit.parts.filter(p => p.hit).map(p => p.text)).toEqual(['mango'])
+    expect(hit.parts.map(p => p.text).join('')).toBe(hit.snippet)
+    expect(store.notes(meeting.id).enhanced).toBe(markdown)
+
+    store.setNotes(meeting.id, { enhanced: '**' + 'filler '.repeat(35) + '[mango](https://example.test/fruit) ' + 'tail '.repeat(30) + '**' })
+    const cropped = search('mango')[0]
+    expect(cropped.snippet).not.toMatch(/[*_\[\]\n]|https:/)
+    expect(cropped.snippet).toContain('mango')
+    expect(cropped.parts.filter(p => p.hit).map(p => p.text)).toEqual(['mango'])
+    expect(cropped.snippet.split(/\s+/).length).toBeLessThanOrEqual(24)
+  })
+
+  it.each([
+    ['&amp;', '&'], ['&lt;', '<'], ['&gt;', '>'], ['&quot;', '"'], ['&apos;', "'"],
+    ['&#39;', "'"], ['&nbsp;', ' '], ['&#233;', 'é'], ['&#x1F34B;', '🍋'],
+  ])('decodes %s in snippets and preserves highlights', (entity, decoded) => {
+    const meeting = make('Planning')
+    store.setNotes(meeting.id, { mine: `mango${entity}pear` })
+    const hit = search('mango')[0]
+    expect(hit.snippet).toBe(`mango${decoded}pear`)
+    expect(hit.parts.filter(p => p.hit).map(p => p.text)).toEqual(['mango'])
+  })
+
+  it('keeps unsupported names literal and handles invalid numeric entities without leaking markers', () => {
+    const meeting = make('Planning')
+    store.setNotes(meeting.id, { mine: 'mango &lt;tag&gt; &mdash; &eacute; &NotEqualTilde; &#8364; &#0; &#xD800; &#x110000; &constructor;' })
+    const hit = search('mango')[0]
+    expect(hit.snippet).toBe('mango <tag> &mdash; &eacute; &NotEqualTilde; € � � � &constructor;')
+    expect(hit.parts.filter(p => p.hit).map(p => p.text)).toEqual(['mango'])
+    store.setNotes(meeting.id, { mine: 'mango &amp; pear&#2;&#3;' })
+    const entity = search('amp')[0]
+    expect(entity.snippet).toBe('mango & pear')
+    expect(entity.parts.filter(p => p.hit).map(p => p.text)).toEqual(['&'])
+    expect(entity.snippet).not.toMatch(/[\x02\x03]/)
   })
 
   it('respects folder scope, Trash and hidden transcript lines for every term', () => {
@@ -126,7 +203,7 @@ describe('meeting search', () => {
 
 describe('attendee filters', () => {
   const person = { name: 'Riley Example', email: 'riley@example.test' }
-  const attending = (day: number, people = [person]) => {
+  const attending = (day: number, people: Person[] = [person]) => {
     const m = make('Planning', day)
     store.updateMeeting(m.id, { attendees: people })
     return m
@@ -150,6 +227,29 @@ describe('attendee filters', () => {
     expect(ids('Riley Example')).toEqual([second.id, first.id])
     expect(ids('RILEY@EXAMPLE.TEST')).toEqual([second.id, first.id])
     expect(store.searchPeople()).toEqual([person])
+  })
+
+  it('counts and opens every meeting once when a name matches one emailed attendee', () => {
+    const bare = { name: ' rILEY   Example ', email: null }
+    const invitee = { ...person, name: person.email }
+    const peer = { name: 'Darcy Vale', email: 'darcy@example.test' }
+    const invite = attending(6, [invitee])
+    store.renameAttendee(invite.id, 0, person.name)
+    const both = attending(7, [invitee, bare])
+    const call = attending(10, [bare])
+    for (const day of [3, 5, 9]) attending(day, [peer])
+
+    expect([...searchPeopleIndex(store.db).meetingCounts.keys()]).toEqual([person, peer]) // Same count, latest meeting was name-only.
+    attending(1, [peer])
+    expect([...searchPeopleIndex(store.db).meetingCounts.keys()]).toEqual([peer, person]) // Both forms in one meeting still count once.
+    const meetings = [call.id, both.id, invite.id]
+    expect(ids(person.name)).toEqual(meetings)
+    expect(ids(person.email)).toEqual(meetings)
+    expect(store.search('', Infinity, undefined, { people: [person] }).map(h => h.meetingId)).toEqual(meetings)
+    expect(store.meeting(call.id)?.attendees).toEqual([bare])
+
+    attending(11, [{ name: 'Riley', email: null }])
+    expect(ids(person.email)).toEqual(meetings)
   })
 
   it('keeps partial names as ordinary text matches until a person is chosen', () => {
@@ -190,6 +290,13 @@ describe('attendee filters', () => {
     expect(store.search('', Infinity, undefined, { people: [person] }).map(h => h.meetingId)).toEqual([first.id])
     expect(store.search(person.name, Infinity, undefined, { people: [person] }).map(h => h.meetingId)).toEqual([first.id])
     expect(ids(other.email)).toEqual([second.id])
+
+    const bare = { ...person, email: null }
+    const call = attending(12, [bare])
+    expect(store.searchPeople()).toEqual([bare, other, person])
+    expect(ids(person.email)).toEqual([first.id])
+    expect(ids(other.email)).toEqual([second.id])
+    expect(store.search('', Infinity, undefined, { people: [bare] }).map(h => h.meetingId)).toEqual([call.id])
   })
 
   it('strips a completed single-word name before searching, including with a date', () => {

@@ -13,6 +13,7 @@ import { t } from '../../../shared/i18n'
 import { useLanguage } from '../i18n'
 import { transcriptRowKey, transcriptSpeaker, bubbles, clock, echoRuns, lineAt, recentRuns, stableKeys, turns, withLive, type LiveSaid } from '../../../shared/transcript'
 import { TranscriptFind } from './TranscriptFind'
+import { readClean } from '../../../shared/cleanRead'
 import { copyAsShown } from '../transcriptCopy'
 import { Player, type PlayerHandle } from './Player'
 import { attachPlayerVisibility } from '../playerVisibility'
@@ -188,7 +189,9 @@ export function Transcript({ id, notice, processing=false, replacing=false, reco
   focus?: { ms: number; match?: string; seq: number }
 }) {
   const { lines:savedLines, draft, live, loaded, failed, retry } = useLines(id,replacing)
-  const allLines=useMemo(()=>replacing?transcriptReplacement(savedLines,draft):savedLines,[savedLines,draft,replacing])
+  const savedOrDraft=useMemo(()=>replacing?transcriptReplacement(savedLines,draft):savedLines,[savedLines,draft,replacing])
+  // Clean reads without fillers, stutters and the other side's mm-hmm inside a turn; echoes never show, so they sit out
+  const allLines=useMemo(()=>readClean(savedOrDraft.filter(l=>!l.hidden)),[savedOrDraft])
   const loadingPhase = useLoadingState(!loaded && !failed)
   const { live: liveSaid, previewed } = useLive(id, recording)
   // the mic's copy of the call (hidden as an echo) never shows
