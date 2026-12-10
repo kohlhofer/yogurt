@@ -8,6 +8,7 @@ import { openStore, type Store } from '../src/main/store'
 import { BACKUP_FORMAT, carriedTables, checkManifest, exportBackup, importBackup, meetingTables, mergeBackup } from '../src/main/backup'
 import { Library } from '../src/main/library/store'
 import { pack, packPortable, unpack, unpackPortable } from '../src/main/zip'
+import { machineFolder, syncTables } from '../src/main/meetingSync'
 
 vi.mock('../src/main/zip', async (original) => {
   const actual = await original<typeof import('../src/main/zip')>()
@@ -226,6 +227,19 @@ describe('backup file', { timeout: 60_000 }, () => {
     const names = (db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'companion_%'").all() as Array<{ name: string }>).map((r) => r.name)
     expect(names).toEqual([])
     expect(db.prepare('SELECT id FROM meetings').all().map((r) => r.id)).toEqual([m.id])
+    db.close()
+  })
+
+  it('leaves what Mac-to-Mac sync knows out of an export: a restored copy is a new Mac to the others', async () => {
+    const s = fresh(), out = join(tmp(), 'backup.zip')
+    fill(s, 'Synced', 'synced')
+    syncTables(s.db)
+    machineFolder(s.db, 'studio')
+    await exportBackup({ db: s.db, meetingsDir: tmp(), out, appVersion: '1' })
+    const look = tmp()
+    await unpack(out, look)
+    const db = new DatabaseSync(join(look, 'yogurt.db'))
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'sync_%'").all()).toEqual([])
     db.close()
   })
 

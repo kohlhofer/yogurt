@@ -158,8 +158,9 @@ export async function exportBackup(o: { db: DatabaseSync; meetingsDir: string; o
     // meetings in the Trash are on their way out: not in the backup (their rows go with them by ON DELETE CASCADE)
     snap.exec('PRAGMA foreign_keys = ON')
     // the iPhone pairing and what it has fetched belong to this Mac: never in a backup (triggers first, they write the log)
-    for (const r of snap.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'companion\\_%' ESCAPE '\\'").all() as Row[]) snap.exec(`DROP TRIGGER "${String(r.name)}"`)
-    snap.exec('DROP TABLE IF EXISTS companion_changes; DROP TABLE IF EXISTS companion_devices; DROP TABLE IF EXISTS companion_meta')
+    // and so do what Mac-to-Mac sync knows (meetingSync.ts)
+    for (const r of snap.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND (name LIKE 'companion\\_%' ESCAPE '\\' OR name LIKE 'sync\\_%' ESCAPE '\\')").all() as Row[]) snap.exec(`DROP TRIGGER "${String(r.name)}"`)
+    snap.exec('DROP TABLE IF EXISTS companion_changes; DROP TABLE IF EXISTS companion_devices; DROP TABLE IF EXISTS companion_meta; DROP TABLE IF EXISTS sync_clock; DROP TABLE IF EXISTS sync_state; DROP TABLE IF EXISTS sync_meta')
     if (columns(snap, 'meetings').some((c) => c.name === 'trashed_at')) snap.prepare('DELETE FROM meetings WHERE trashed_at IS NOT NULL').run()
     // and VACUUM so none of it is left in the file's free pages
     snap.exec('VACUUM')

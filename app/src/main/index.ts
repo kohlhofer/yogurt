@@ -107,6 +107,7 @@ import { hookConversations } from './library/conversations'
 import { hookShare } from './share'
 import { hookBackup } from './backupIpc'
 import { hookAutoExport } from './autoExportIpc'
+import { startMeetingSync, syncFolderOf } from './meetingSync'
 import { hookFolders } from './foldersIpc'
 import { granolaUsed } from './granola'
 import { hookGranola } from './granolaIpc'
@@ -1525,6 +1526,14 @@ app.whenReady().then(() => {
   // a meeting in the Trash for 30 days goes for good: at launch, and twice a day for a Yogurt that stays open
   const purge = () => void purgeTrash({ store, remove: removeForGood })
   purge(); setInterval(purge, 12 * 60 * 60 * 1000).unref()
+  // meetings kept the same on every Mac that names the same shared folder (meetingSync.ts); off unless settings.json names one
+  if (!isFake() || process.env.YOGURT_SYNC_FOLDER) startMeetingSync({ db: store.db, meetingsDir: join(userDataDir(), 'meetings'),
+    folder: () => syncFolderOf(loadSettings(settingsFile)),
+    busy: (id) => { const m = store.meeting(id); return id === resumingId || stopSavePending(id) || m?.state === 'recording' || transcriptOpen(id) || savedTranscriptions.owns(id) || !!m?.transcriptionPending || ['waiting', 'writing'].includes(notes.view(id).status) },
+    remove: async (id) => (await removeForGood(id)) === 'deleted',
+    changed: () => {
+      win?.webContents.send('meetings:changed'); win?.webContents.send('folders:changed'); void indexer.refresh(); folderSuggestions.refresh()
+    } })
   const tidyPrepared = () => {
     try {
       // Keep on-screen drafts and any on-disk capture, even if its state was never saved.
