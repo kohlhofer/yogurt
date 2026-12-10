@@ -91,11 +91,14 @@ describe('share:copy', () => {
     includeCredit = on
     store.notes = () => ({ mine: 'my line', enhanced: '## Plan', edited: true })
     expect(await call('share:copy', 'm', 'notes', 'enhanced')).toBe('copied')
-    expect(written.at(-1)!['text/plain']).toBe(on ? 'Plan\n\nRecorded with Yogurt · yogurt.so' : 'Plan')
+    // the meeting's title and date come first, so a pasted summary still says which meeting it was
+    expect(written.at(-1)!['text/plain']).toMatch(/^Sync\n\n.+\n\n/)
+    expect(written.at(-1)!['text/plain']).toMatch(on ? /\nPlan\n\nRecorded with Yogurt · yogurt\.so$/ : /\nPlan$/)
+    expect(written.at(-1)!['text/html']).toMatch(/^<h2>Sync<\/h2>/)
     if (on) {
-      expect(written.at(-1)!['text/html']).toMatch(/^<h2>Plan<\/h2><p[^>]*><small>Recorded with <a href="https:\/\/yogurt\.so"[^>]*>Yogurt<\/a> · yogurt\.so<\/small><\/p>$/)
+      expect(written.at(-1)!['text/html']).toMatch(/<h2>Plan<\/h2><p[^>]*><small>Recorded with <a href="https:\/\/yogurt\.so"[^>]*>Yogurt<\/a> · yogurt\.so<\/small><\/p>$/)
     } else {
-      expect(written.at(-1)!['text/html']).toBe('<h2>Plan</h2>')
+      expect(written.at(-1)!['text/html']).toMatch(/<h2>Plan<\/h2>$/)
     }
     const personal = { 'text/plain': 'my line', 'text/html': '<p>my line</p>' }
     expect(await call('share:copy', 'm', 'notes', 'mine')).toBe('copied')
@@ -112,6 +115,18 @@ describe('share:copy', () => {
       'text/plain': 'You (0:00)\nSpoken words.',
       'text/html': '<p><strong>You</strong> (0:00)</p><p>Spoken words.</p>',
     })
+  })
+  it('copies and saves the transcript as it reads on screen: clean', async () => {
+    hookShare({ store: store as never, includeRecordingCredit: () => includeCredit, window: () => undefined })
+    segments = [
+      { id: 1, meetingId: 'm', track: 'them', startMs: 0, endMs: 2000, text: 'Um, so I I think the plan is fine,', speaker: 'Ada' },
+      { id: 2, meetingId: 'm', track: 'me', startMs: 1500, endMs: 1800, text: 'Mm-hmm.', speaker: null },
+      { id: 3, meetingId: 'm', track: 'them', startMs: 2100, endMs: 4000, text: 'and we can ship it on Tuesday.', speaker: 'Ada' },
+    ]
+    expect(await call('share:copy', 'm', 'transcript', 'mine')).toBe('copied')
+    expect(written.at(-1)!['text/plain']).toBe('Ada (0:00)\nSo I think the plan is fine, and we can ship it on Tuesday.')
+    expect(await call('share:save', 'm', 'mine')).toBe('saved')
+    expect(readFileSync(state.dialog.filePath!, 'utf8').includes('I I think')).toBe(false)
   })
   it('checks what it is given', async () => {
     expect(await call('share:copy', 5, 'notes', 'mine')).toBe('nothing')

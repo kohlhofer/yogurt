@@ -17,6 +17,14 @@ export function speechAt(anchor: SpeechAnchor, now: number) {
   return { drive, phase: anchor.phase + rise + fall }
 }
 
+/** The recording helper's -60…0 dB scale, for float PCM captured in a renderer or fixture. */
+export function pcmLevel(samples: Float32Array): number {
+  let sum = 0
+  for (const x of samples) sum += x * x
+  const rms = Math.sqrt(sum / (samples.length || 1))
+  return Math.max(0, Math.min(1, (20 * Math.log10(rms + 1e-9) + 60) / 60))
+}
+
 const micDb = (me: number) => Number.isFinite(me) ? me * 60 - 60 : -Infinity
 
 /**

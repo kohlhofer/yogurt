@@ -231,7 +231,8 @@ export function hookCallNames(p: {
     const final = (async () => {
       await p.transcribed(m.id)
       const tl = timeline(s)
-      if (m.transcriptionDeferred) p.store.saveRecordingSpeakers(m.id, tl)
+      // kept with the meeting: a deferred transcript names lines from them, and the voices pass names voices (#230)
+      p.store.saveRecordingSpeakers(m.id, tl)
       const cur = p.store.meeting(m.id)
       const o = { myNames: [...p.myNames(), cur?.ownEmail ?? ''] }
       // every line of the other side again, now that the whole call is known

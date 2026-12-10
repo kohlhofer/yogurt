@@ -90,13 +90,20 @@ export function trayItems(active: { id?: string; title: string; paused?: boolean
   ]
 }
 
-/** macOS shows the timer beside its template icon. Other platforms mark the running timer in the tooltip. */
-export function trayLook(os: string, active: { paused: boolean } | null, elapsedMs: number, next?: CalEvent, now = Date.now(), clock = formatTrayTime): { icon: 'tray' | 'tray-titled' | 'tray-color' | 'tray-recording'; template: boolean; title: string | null; tooltip: string } {
+/** macOS shows the timer beside its template icon, except while Yogurt's pill or notch is on screen showing the recording
+ * (indicatorShown): one live timer on screen. Other platforms mark the running timer in the tooltip. */
+export function trayLook(os: string, active: { paused: boolean; indicatorShown?: boolean } | null, elapsedMs: number, next?: CalEvent, now = Date.now(), clock = formatTrayTime): { icon: 'tray' | 'tray-titled' | 'tray-color' | 'tray-recording'; template: boolean; title: string | null; tooltip: string } {
   const tooltip = active?.paused ? t('Recording paused') : active ? t('Yogurt is recording') : 'Yogurt'
   const title = trayTitle(active ? { elapsedMs, paused: active.paused } : null, next, now, clock)
-  // The titled template adds 1 pt between the mark and the native title.
-  if (os === 'darwin') return { icon: title ? 'tray-titled' : 'tray', template: true, title, tooltip }
+  if (os === 'darwin') {
+    const shown = active?.indicatorShown ? '' : title
+    // The titled template adds 1 pt between the mark and the native title.
+    return { icon: shown ? 'tray-titled' : 'tray', template: true, title: shown, tooltip }
+  }
   const recording = active && !active.paused
+  // Linux: a tooltip that changes every second makes Electron send the whole menu again each time, and GNOME redraws an
+  // open menu, so it blinked once a second while recording (#265). The recording icon already says it's recording.
+  if (recording && os === 'linux') return { icon: 'tray-recording', template: false, title: null, tooltip }
   return { icon: recording ? 'tray-recording' : 'tray-color', template: false, title: null, tooltip: recording ? `● ${title}` : title || tooltip }
 }
 

@@ -54,7 +54,7 @@ export function hookNotes(p: {
   const stopped = new Set<string>()
   const stopping = new Map<string, Promise<void>>()
   const resuming = new Map<string, object>()
-  const live = new Map<string, { status: NoteStatus; draft: string; part?: { part: number; of: number }; step?: 'loading' }>()
+  const live = new Map<string, { status: NoteStatus; draft: string; part?: { part: number; of: number }; step?: NoteView['step'] }>()
   /** a rewrite for new people, waiting for the changes to settle */
   const rewriteTimers = new Map<string, NodeJS.Timeout>()
   const rewriting = new Set<string>()
@@ -86,7 +86,7 @@ export function hookNotes(p: {
     const membership = n.enhanced != null && !rewriteTimers.has(id) && !rewriting.has(id) ? changedMembership(id) : null
     return { meetingId: id, mine: n.mine, enhanced: n.enhanced, edited: n.edited, status: l?.status ?? (n.enhanced != null ? 'done' : 'idle'), draft: l?.draft ?? '', peopleChanged: membership != null && !p.store.attendeeNoticeDismissed(id, membership), ...(l?.part ? { part: l.part } : {}), ...(l?.step ? { step: l.step } : {}), ...(saves ? { saves } : {}) }
   }
-  const set = (id: string, status: NoteStatus, draft = '', part?: { part: number; of: number }, step?: 'loading') => { live.set(id, { status, draft, part, step }); p.send(view(id)) }
+  const set = (id: string, status: NoteStatus, draft = '', part?: { part: number; of: number }, step?: NoteView['step']) => { live.set(id, { status, draft, part, step }); p.send(view(id)) }
 
   const saveEdit = (id: string, side: NoteSide, md: string, revision?: number, extra?: Pick<NoteView, 'mineFrom'>): NoteSaveResult => {
     const sides = edits.get(id) ?? {}, previous = sides[side]
@@ -150,7 +150,7 @@ export function hookNotes(p: {
       // a generic title (or one made from earlier notes) gets one from these notes; theirs or the calendar's never
       const retitle = (x: Meeting) => x.titleSource === 'generic' || x.titleSource === 'auto'
       let askTitle: ((llm: Llm) => Promise<string>) | undefined
-      const md = await enhance({ signal, meeting: m, mine, segments, language, note, summaryLanguage: p.summaryLanguage?.(), me: p.me?.(), words: meetingWords(m), ...(retitle(m) ? { titleLater: (ask) => { askTitle = ask } } : {}) }, llm, (t) => {
+      const md = await enhance({ signal, meeting: m, mine, segments, language, note, summaryLanguage: p.summaryLanguage?.(), me: p.me?.(), words: meetingWords(m, segments), ...(retitle(m) ? { titleLater: (ask) => { askTitle = ask } } : {}) }, llm, (t) => {
         if (quiet || signal.aborted) return
         draft += t
         if (timer) return
@@ -245,7 +245,8 @@ export function hookNotes(p: {
     // The saved recording queues its notes when the full transcript is ready.
     if (m.transcriptionDeferred || m.summaryManual) return
     stopped.delete(m.id)
-    set(m.id, 'waiting')
+    // "Transcribing…" until the summary is queued (queueWrite), then Summarizing
+    set(m.id, 'waiting', '', undefined, 'transcribing')
     const done = Promise.resolve().then(async () => {
       await p.transcribed(m.id)
       // the names from the call are quick; a stuck pass never holds the notes back for long

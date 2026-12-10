@@ -70,6 +70,12 @@ describe('toMarkdownFile', () => {
     expect(file.split('\n')[2]).toMatch(/^.*2026.* · Recorded with \[Yogurt\]\(https:\/\/yogurt\.so\)$/)
   })
   it('leaves out the transcript section when nothing was heard', () => expect(toMarkdownFile(meeting, 'x', [])).not.toContain('Transcript'))
+  it.each(['| --- | --- |', '| :--- | ---: |'])('keeps table text and its alignment row when copying or exporting: %s', rule => {
+    const table = `| Plan | Price |\n${rule}\n| Starter | $0 |\n| Team | $12 |`
+    expect(toClipboard(table).text).toBe(table)
+    expect(toMarkdownFile(meeting, table, [], false)).toContain(`\n\n${table}\n`)
+    expect(toMarkdownFile(meeting, '', [], false, table)).toContain(`## My notes\n\n${table}\n`)
+  })
 })
 
 describe('transcriptDoc', () => {

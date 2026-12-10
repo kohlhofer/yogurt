@@ -277,7 +277,7 @@ test('"Not now" everywhere: home lists what is missing, essentials first, and ca
     const items = page.getByTestId('finish-setup-item')
     await expect(page.getByTestId('finish-setup-open')).toHaveAccessibleName('Finish setup')
     await expect(page.getByTestId('finish-setup-open').locator('circle')).toBeVisible()
-    await expect(page.getByTestId('finish-setup').getByRole('heading', { name: 'Optional setup' })).toBeVisible()
+    await expect(page.getByTestId('finish-setup').getByRole('heading')).toHaveText(['Finish setup'])
     await expect(items).toHaveCount(4)
     await expect(page.locator('[data-testid="finish-setup-item"][data-kind="calendar"]')).toHaveCount(0)
     await expect(items.nth(0)).toHaveAttribute('data-kind', 'mic')

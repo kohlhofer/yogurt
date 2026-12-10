@@ -1,11 +1,32 @@
 import type { WidgetView } from './types'
 
 export type WidgetRect = { x: number; y: number; width: number; height: number }
-export type WidgetSurface = WidgetRect & { radius: number }
-export type WidgetLayout = { bounds: WidgetRect; pill: WidgetRect; open: WidgetRect; up: boolean }
+export type WidgetSurface = WidgetRect & { radius: number; notch?: true }
+export type WidgetLayout = { bounds: WidgetRect; pill: WidgetRect; open: WidgetRect; up: boolean; notch?: WidgetRect }
 
 const CARD_WIDTH = 340, MAX_CARD_HEIGHT = 446
+export const MAX_WIDGET_SURFACE = 600
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n))
+
+/** Inner edges of the two safe menu-bar areas, relative to the built-in display in points. */
+export type DisplayNotch = { displayId: number; left: number; right: number; height: number }
+
+export function notchLayout(display: { id: number; bounds: WidgetRect }, notch: DisplayNotch | null): WidgetLayout | null {
+  if (!notch || notch.displayId !== display.id) return null
+  const { left, right, height } = notch, area = display.bounds
+  // Keep 8pt between the mark and camera. The renderer fits the other ear to the clock.
+  const markEar = 11 + 20 + 8, firstReadoutEar = 74
+  if (right <= left || height <= 0) return null
+  const cameraWidth = right - left
+  const width = Math.min(area.width, MAX_WIDGET_SURFACE, Math.ceil(cameraWidth) + 2 * 128)
+  const x = clamp(Math.round((left + right - width) / 2), 0, area.width - width)
+  if (left - x < markEar || x + width - right < firstReadoutEar) return null
+  // 240pt of wrapped transcript, plus a 24pt status row when needed.
+  const bounds = { x: area.x + x, y: area.y, width, height: Math.ceil(height) + 264 }
+  return { bounds, up: false, notch: { x: left - x, y: 0, width: cameraWidth, height },
+    pill: { x: left - x - markEar, y: 0, width: markEar + cameraWidth + firstReadoutEar, height: height + 6 },
+    open: { x: 0, y: 0, width, height: bounds.height } }
+}
 
 /** Keep the pill's corner fixed; turn inward at the display edges. */
 export function widgetLayout(pill: WidgetRect, area: WidgetRect): WidgetLayout {
@@ -91,6 +112,7 @@ export function widgetExpanded(layout: WidgetLayout, warning: boolean): WidgetRe
 export function widgetContains(rect: WidgetSurface, x: number, y: number): boolean {
   if (x < rect.x || y < rect.y || x > rect.x + rect.width || y > rect.y + rect.height) return false
   const radius = Math.min(rect.radius, rect.width / 2, rect.height / 2)
+  if (rect.notch && y < rect.y + radius) return true
   const dx = x - clamp(x, rect.x + radius, rect.x + rect.width - radius)
   const dy = y - clamp(y, rect.y + radius, rect.y + rect.height - radius)
   return dx * dx + dy * dy <= radius * radius

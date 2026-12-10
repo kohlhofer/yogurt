@@ -109,3 +109,17 @@ it('clears a waiting label left on a meeting whose transcript is already done (#
  expect(store.meeting(id)?.transcriptionState).toBeUndefined();expect(changed).toHaveBeenCalledWith(id)
  expect(store.meeting(upload)?.transcriptionState).toBe('preparing')
 })
+
+
+it('does not spin while a live transcript is the only thing holding a queued meeting',async()=>{
+  const id=note().id
+  store.updateMeeting(id,{transcriptionPending:true,transcriptionState:'queued'})
+  const spy=vi.spyOn(store,'untranscribedMeetings')
+  const local=createSavedTranscriptions({store,ready:()=>true,recording:()=>false,live:()=>true,
+    tracks:async()=>({them:(async function*(){yield new Float32Array(1600)})()}),transcribe,summarize,changed})
+  await local.pump()
+  await new Promise(r=>setTimeout(r,30))
+  expect(transcribe).not.toHaveBeenCalled()
+  expect(spy.mock.calls.length).toBeLessThanOrEqual(2)
+  local.shutdown()
+})

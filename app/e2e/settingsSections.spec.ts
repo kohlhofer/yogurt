@@ -83,7 +83,7 @@ for (const theme of ['light', 'dark'] as const) {
       for (const section of settingsSections) {
         const name = await page.getByTestId('settings-nav-' + section).innerText()
         await page.keyboard.press('ControlOrMeta+k')
-        await expect(page.locator('[data-testid^="command-settings-"] .command-label')).toHaveText(['General', 'Notifications', 'Recording & notes', 'Connections', 'Storage & backup', 'Beta'])
+        await expect(page.locator('[data-testid^="command-settings-"] .command-label')).toHaveText(['General', 'Notifications', 'Recording & notes'])
         await page.getByTestId('search-input').fill(name)
         const command = page.getByTestId('command-settings-' + section)
         await expect(command).toHaveAttribute('aria-selected', 'true')

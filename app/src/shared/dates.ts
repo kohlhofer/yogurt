@@ -1,6 +1,14 @@
 import { language, t } from './i18n'
 
 const DAY = 86_400_000
+
+/**
+ * The computer's locale as a tag Intl takes, else undefined (Intl's default). macOS adds "@rg=huzzzz" for a region set
+ * apart from the language (English with Hungarian formats, #270), which Intl refuses outright.
+ */
+export function localeTag(tag: string): string | undefined {
+  try { return Intl.getCanonicalLocales(tag.split('@')[0].replaceAll('_', '-'))[0] } catch { return undefined }
+}
 /** whole calendar days from `ms` to today (0 today, 1 yesterday, -1 tomorrow) */
 export const daysAgo = (ms: number, now = Date.now()) =>
   Math.round((new Date(new Date(now).toDateString()).getTime() - new Date(new Date(ms).toDateString()).getTime()) / DAY)

@@ -97,6 +97,31 @@ it('updates the title each second and dispatches existing actions, including whi
   expect(state.trays).toHaveLength(1)
 })
 
+it('leaves the timer to the pill or notch while it is on screen, and takes it back at once when it is not (Y593)', () => {
+  let shown = true
+  const tray = createTray({ show: true, ...actions(), recordingIndicatorShown: () => shown })
+  const icon = state.trays[0]
+  state.meeting = { id: 'm1', title: 'Standup' }; state.change()
+  vi.advanceTimersByTime(3000)
+  expect(icon.setTitle).not.toHaveBeenCalledWith('12:03', expect.anything())
+  expect(icon.setTitle).toHaveBeenLastCalledWith('', { fontType: 'monospacedDigit' })
+  expect(basename(icon.image.path)).toBe('tray.png')
+  expect(icon.setImage).not.toHaveBeenCalled()
+  expect(icon.setToolTip).toHaveBeenLastCalledWith('Yogurt is recording')
+  shown = false; tray.indicatorChanged()
+  expect(icon.setTitle).toHaveBeenLastCalledWith('12:03', { fontType: 'monospacedDigit' })
+  expect(basename(icon.setImage.mock.lastCall[0].path)).toBe('tray-titled.png')
+  shown = true; tray.indicatorChanged()
+  expect(icon.setTitle).toHaveBeenLastCalledWith('', { fontType: 'monospacedDigit' })
+  expect(basename(icon.setImage.mock.lastCall[0].path)).toBe('tray.png')
+  // paused: the notch shows the paused state, so the same rule
+  state.paused = true; state.recording({ t: 'paused' })
+  expect(icon.setTitle).toHaveBeenLastCalledWith('', { fontType: 'monospacedDigit' })
+  expect(icon.setToolTip).toHaveBeenLastCalledWith('Recording paused')
+  shown = false; tray.indicatorChanged()
+  expect(icon.setTitle).toHaveBeenLastCalledWith('Paused', { fontType: 'monospacedDigit' })
+})
+
 it('refreshes calendar targets without letting an older read overwrite a newer one', async () => {
   const d = actions()
   const now = Date.now(), event = { id: 'event', title: 'Next call', start: now, end: now + 3600000, url: 'https://example.com', attendees: [] }
@@ -237,7 +262,7 @@ it.each(['darwin', 'linux', 'win32'])('%s applies the switch immediately and ret
   expect(text()).toBe(idle)
   tray.setShowNextMeeting(true)
   state.meeting = { id: 'recording', title: 'Notes' }; state.change()
-  expect(text()).toBe(os === 'darwin' ? '12:03' : '● 12:03')
+  expect(text()).toBe(os === 'darwin' ? '12:03' : os === 'linux' ? 'Yogurt is recording' : '● 12:03')
   tray.setShowNextMeeting(false)
   state.paused = true; state.recording({ t: 'paused' })
   const writes = state.trays.at(-1)[os === 'darwin' ? 'setTitle' : 'setToolTip']
@@ -246,7 +271,9 @@ it.each(['darwin', 'linux', 'win32'])('%s applies the switch immediately and ret
   await vi.advanceTimersByTimeAsync(3000)
   expect(writes).not.toHaveBeenCalled()
   state.paused = false; state.recording({ t: 'paused' })
-  expect(text()).toBe(os === 'darwin' ? '12:03' : '● 12:03')
+  expect(text()).toBe(os === 'darwin' ? '12:03' : os === 'linux' ? 'Yogurt is recording' : '● 12:03')
+  // Linux: the running recording writes nothing more each second, so an open menu isn't sent again and redrawn (#265)
+  if (os === 'linux') { writes.mockClear(); await vi.advanceTimersByTimeAsync(3000); expect(writes).not.toHaveBeenCalled() }
   state.meeting = null; state.change()
   expect(text()).toBe(idle)
   tray.setShowNextMeeting(true)
@@ -315,7 +342,7 @@ it('uses the system region for a dated event and honors the Mac clock override',
 
 it('keeps the recording warning available when the pill is hidden, through pause and until stop', () => {
   let pill = true
-  const tray = createTray({ show: true, showNextMeeting: false, showRecordingPill: () => pill, ...actions() })
+  const tray = createTray({ show: true, showNextMeeting: false, recordingIndicatorVisible: () => pill, ...actions() })
   state.meeting = { id: 'first', title: 'Review' }; state.change()
   const warning = 'Yogurt is falling behind. Some lines may be missing.'
   state.recording({ t: 'warn', code: 'falling-behind' })

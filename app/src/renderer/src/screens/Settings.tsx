@@ -1,3 +1,4 @@
+import { DictationSettings } from '../components/DictationSettings'
 import { MeetingReminderSetting } from '../components/MeetingReminderSetting'
 import { ModelsSettings } from '../components/ModelsSettings'
 import type { SettingsSection } from '../../../shared/routes'
@@ -10,7 +11,7 @@ import { retryToast, toasts } from '../components/TrashToast'
 import { LoadingContent } from '../components/LoadingContent'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Check, ChevronDown, Copy, Download, FileText, Folder, Lock, Upload } from '../components/Icons'
-import type { AppVisibility, CalendarStatus, AutoExportState, McpStatus, PermissionKind, PermissionStatus, SetupState, Theme, UpdateStatus } from '../../../shared/types'
+import type { RecordingIndicator, AppVisibility, CalendarStatus, AutoExportState, McpStatus, PermissionKind, PermissionStatus, SetupState, Theme, UpdateStatus } from '../../../shared/types'
 import { notesDownloadText, notesUpgradeSize } from '../notesSetup'
 import { PermissionRow } from '../components/PermissionRow'
 import { LOCALES, t } from '../../../shared/i18n'
@@ -110,6 +111,9 @@ export function Settings({ revision = 0, indexing = false, focus, shortcuts }: {
     window.addEventListener('focus', reload)
     return () => window.removeEventListener('focus', reload)
   }, [reload])
+  useEffect(() => window.yogurt.settings.onNotchAvailable(available => {
+    setPrefs(p => p && { ...p, notchAvailable: available })
+  }), [])
   const refreshGeneral = useCallback(() => {
     void window.yogurt.settings.get().then(p => { setPrefs(p); setName(p.myName) })
   }, [])
@@ -146,15 +150,6 @@ export function Settings({ revision = 0, indexing = false, focus, shortcuts }: {
       await window.yogurt.settings.setShowInMenuBar(on)
       setPrefs(p => p && { ...p, showInMenuBar: on })
     }, 'settings-menu-bar-retry')
-  }
-  const recordingPill = () => {
-    if (!prefs?.showInMenuBar || general.busy('recording-pill-retry')) return
-    const on = !prefs.showRecordingPill
-    return general.save(async () => {
-      await window.yogurt.settings.setShowRecordingPill(on)
-      const saved = await window.yogurt.settings.get()
-      setPrefs(p => p && { ...p, showRecordingPill: saved.showRecordingPill })
-    }, 'recording-pill-retry')
   }
   const visibility = async (choice: AppVisibility) => {
     await window.yogurt.settings.setAppVisibility(choice)
@@ -243,17 +238,31 @@ export function Settings({ revision = 0, indexing = false, focus, shortcuts }: {
               await window.yogurt.settings.setShowNextMeeting(on)
               setPrefs(p => p && { ...p, showNextMeeting: on })
             }, 'settings-next-meeting-retry')} />
-            {onMac() && <div className="settings-row">
+            <div className="settings-row">
               <div className="settings-row-copy">
-                <label htmlFor="recording-pill-toggle" className="settings-label">{t('Show floating recording pill')}</label>
-                <p id="recording-pill-description" className="settings-description">{prefs?.showInMenuBar === false
-                  ? t('Show Yogurt in the menu bar to hide the pill.')
-                  : t('Appears while you record with Yogurt in the background.')}</p>
+                <label htmlFor="recording-indicator" className="settings-label">{t('Background recording indicator')}</label>
+                <p id="recording-indicator-description" className="settings-description">
+                  {onMac() && prefs?.showInMenuBar === false ? t('Show Yogurt in the menu bar to turn this off.') : t('Appears while you record with Yogurt in the background.')}
+                  {onMac() && (prefs?.notchAvailable || prefs?.recordingIndicator === 'notch') && ` ${t('The Notch option uses your MacBook’s built-in screen.')}`}
+                </p>
               </div>
-              <SettingsToggle id="recording-pill-toggle" data-testid="recording-pill-toggle" role="switch" aria-checked={prefs?.showRecordingPill ?? true}
-                aria-disabled={!prefs?.showInMenuBar} aria-describedby="recording-pill-description"
-                className="settings-toggle" onClick={recordingPill}><span className="settings-toggle-knob" /></SettingsToggle>
-            </div>}
+              <span className="settings-select-wrap">
+                <select id="recording-indicator" data-testid="recording-indicator" className="settings-select" aria-describedby="recording-indicator-description"
+                  value={prefs?.recordingIndicator === 'notch' && !prefs.notchAvailable ? 'pill' : prefs?.recordingIndicator ?? 'pill'}
+                  disabled={!prefs || general.busy('recording-indicator-retry')} onChange={e => {
+                    const value = e.target.value as RecordingIndicator
+                    void general.save(async () => {
+                      await window.yogurt.settings.setRecordingIndicator(value)
+                      setPrefs(await window.yogurt.settings.get())
+                    }, 'recording-indicator-retry')
+                  }}>
+                  <option value="pill">{t('Pill')}</option>
+                  {onMac() && prefs?.notchAvailable && <option value="notch">{t('Notch')}</option>}
+                  <option value="off" disabled={onMac() && !prefs?.showInMenuBar}>{t('Off')}</option>
+                </select>
+                <ChevronDown size={14} aria-hidden="true" />
+              </span>
+            </div>
           </LoadingContent></div>
           <button data-testid="settings-shortcuts" className="settings-row settings-group" onClick={shortcuts}>
             <span className="settings-label settings-row-copy">{t('Keyboard shortcuts')}</span>
@@ -368,6 +377,7 @@ export function Settings({ revision = 0, indexing = false, focus, shortcuts }: {
           </LoadingContent></div>
           {permissions(['notifications'], t('System notifications'))}
         </>)}
+        {page('dictation', () => <DictationSettings />)}
         {page('connections', () => <>
           {window.yogurt.capabilities.calendar && <CalendarSettings connect={focus === 'calendar'} access={perms?.calendar} onAccessChanged={reload} />}
           <AiApps />

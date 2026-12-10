@@ -34,18 +34,25 @@ struct Uia {
     req: IUIAutomationCacheRequest,
 }
 
+pub(crate) fn automation(timeout: u32) -> windows::core::Result<IUIAutomation> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = match CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) {
+            Ok(u) => u,
+            Err(_) => CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?,
+        };
+        if let Ok(u2) = uia.cast::<IUIAutomation2>() {
+            let _ = u2.SetConnectionTimeout(timeout);
+            let _ = u2.SetTransactionTimeout(timeout);
+        }
+        Ok(uia)
+    }
+}
+
 impl Uia {
     fn new() -> windows::core::Result<Self> {
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let uia: IUIAutomation = match CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) {
-                Ok(u) => u,
-                Err(_) => CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?,
-            };
-            if let Ok(u2) = uia.cast::<IUIAutomation2>() {
-                let _ = u2.SetConnectionTimeout(TIMEOUT_MS);
-                let _ = u2.SetTransactionTimeout(TIMEOUT_MS);
-            }
+            let uia = automation(TIMEOUT_MS)?;
             // the whole window comes over in one call, with just these properties: one element at a time would be a
             // round trip to the app each
             let req = uia.CreateCacheRequest()?;

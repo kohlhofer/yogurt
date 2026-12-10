@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { WidgetIntent, WidgetRow, widgetContains, widgetDragLayout, widgetExpanded, widgetLayout, widgetRestLayout, widgetSettings, widgetSizedPill } from '../src/shared/widgetMorph'
+import { notchLayout, WidgetIntent, WidgetRow, widgetContains, widgetDragLayout, widgetExpanded, widgetLayout, widgetRestLayout, widgetSettings, widgetSizedPill } from '../src/shared/widgetMorph'
 import { WidgetModel } from '../src/main/widgetModel'
+
+it('keeps a wider scaled notch inside the native click target limit', () => {
+  const display = { id: 1, bounds: { x: 0, y: 0, width: 3456, height: 2234 } }
+  const camera = { displayId: 1, left: 1543, right: 1913, height: 64 }
+  const layout = notchLayout(display, camera)!
+  expect(layout.open.width).toBe(600)
+  expect(layout.bounds.x + layout.notch!.x).toBe(camera.left)
+  expect(layout.open.height).toBe(328)
+  expect(layout.bounds.height).toBe(layout.open.height)
+  expect(layout.pill.height).toBe(70)
+})
 
 describe('recorder hover intent', () => {
   it('opens after 220ms of rest and closes 480ms after leaving', () => {

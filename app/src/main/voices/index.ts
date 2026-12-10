@@ -2,6 +2,7 @@ import type { Store } from '../store'
 import type { Queue } from '../notes/queue'
 import { inRoom, micBlank } from '../../shared/micVoice'
 import { LABEL, nameVoices, unnamed } from './assign'
+import { namesByUnmuted, unmutedPoints } from './unmuted'
 import type { VoicesRequest } from './worker'
 
 /**
@@ -34,7 +35,9 @@ type Told = { turns: Array<{ startMs: number; endMs: number; voice: number }>; v
 export type TellApart = (request: VoicesRequest, signal: AbortSignal) => Promise<Told>
 
 export function hookVoices(p: {
-  store: Pick<Store, 'meeting' | 'segments' | 'setSegmentSpeakers' | 'speakerOrder'>
+  store: Pick<Store, 'meeting' | 'segments' | 'setSegmentSpeakers' | 'speakerOrder' | 'recordingSpeakers'>
+  /** the person's own names, never another voice's */
+  myNames?: () => string[]
   queue: Pick<Queue, 'enqueue' | 'later'>
   /** telling speakers apart is on in Settings */
   on: () => boolean
@@ -102,7 +105,9 @@ export function hookVoices(p: {
     // read again: the call app's names may have come while this ran, and they stand
     const now = sideOf(id), lines = now.lines
     if (p.store.meeting(id)?.state === 'recording' || now.track !== track || now.named) return
-    const named = nameVoices(lines, turns, voices, { open: now.open, fill: now.fill })
+    // on a call, who the app showed unmuted names voices it never marked talking (#230)
+    const known = room ? undefined : namesByUnmuted(turns, unmutedPoints(p.store.recordingSpeakers(id), p.myNames?.() ?? []))
+    const named = nameVoices(lines, turns, voices, { open: now.open, fill: now.fill, known })
     if (named.length) {
       p.store.setSegmentSpeakers(named)
       for (const name of new Set(named.map(n => n.speaker))) p.store.speakerOrder(id, name)

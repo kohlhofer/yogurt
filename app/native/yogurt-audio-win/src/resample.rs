@@ -84,6 +84,37 @@ pub fn up3(input: &[f32]) -> Vec<f32> {
     out
 }
 
+/// Any device rate to 48 kHz, for a device that only records at its own rate (#268): straight lines between samples,
+/// carried across packets. ponytail: linear, fine for speech heading to 16 kHz; a sinc if music ever matters.
+pub struct To48k {
+    step: f64,
+    pos: f64,
+    last: f32,
+}
+
+impl To48k {
+    pub fn new(rate: u32) -> To48k {
+        To48k { step: rate as f64 / 48_000.0, pos: 0.0, last: 0.0 }
+    }
+    pub fn process(&mut self, input: &[f32]) -> Vec<f32> {
+        let mut out = Vec::with_capacity((input.len() as f64 / self.step) as usize + 1);
+        // pos runs from -1 (the last sample of the packet before) to the end of this one
+        let at = |i: isize, last: f32| if i < 0 { last } else { input[i as usize] };
+        while self.pos < input.len() as f64 - 1.0 {
+            let i = self.pos.floor();
+            let f = (self.pos - i) as f32;
+            let (a, b) = (at(i as isize, self.last), at(i as isize + 1, self.last));
+            out.push(a + (b - a) * f);
+            self.pos += self.step;
+        }
+        if let Some(&l) = input.last() {
+            self.last = l;
+            self.pos -= input.len() as f64;
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +156,23 @@ mod tests {
         let mut dc = Vec::new();
         Down3::default().process(&[1.0; 4800], &mut dc);
         assert!((dc[1000] - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_device_at_its_own_rate_comes_out_at_48k_with_the_tone_kept() {
+        for rate in [44_100u32, 16_000, 48_000] {
+            let mut r = To48k::new(rate);
+            let src: Vec<f32> = (0..rate as usize).map(|i| (2.0 * std::f64::consts::PI * 440.0 * i as f64 / rate as f64).sin() as f32 * 0.5).collect();
+            // in uneven packets, as WASAPI hands them over
+            let mut out = Vec::new();
+            for p in src.chunks(441) {
+                out.extend(r.process(p));
+            }
+            assert!((out.len() as i64 - 48_000).abs() <= 2, "{rate}: {} samples", out.len());
+            let want = tone(440.0, out.len());
+            let err = rms(&out.iter().zip(&want).map(|(a, b)| a - b).collect::<Vec<_>>());
+            assert!(err < 0.02, "{rate}: off by {err}");
+        }
     }
 
     #[test]

@@ -69,6 +69,26 @@ describe('meetingLink', () => {
 })
 
 describe('upcoming', () => {
+  // #300: a helper started for every read, 4 to 8 times a minute, left macOS's power manager refusing every request
+  // after a day, so the displays would not wake. Reads within a minute share one helper answer.
+  it('reads the calendar through the helper at most once a minute, not on every read', async () => {
+    const calls: string[] = []
+    let at = 1_000_000
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => at)
+    try {
+      setCalendarSupported(true)
+      setHelper(async (args) => { calls.push(args[0]); return args[0] === 'calendar-status' ? { status: 'granted' } : [] })
+      for (let i = 0; i < 5; i++) await upcoming(0, 1e12)
+      expect(calls).toEqual(['calendar-status', 'events'])
+      at += 61_000
+      await upcoming(0, 1e12)
+      expect(calls).toEqual(['calendar-status', 'events', 'calendar-status', 'events'])
+      // asked for on purpose (Settings, after access changes): read at once
+      await refreshCalendarStatus({ fresh: true })
+      expect(calls.at(-1)).toBe('calendar-status')
+      expect(calls).toHaveLength(5)
+    } finally { now.mockRestore() }
+  })
   beforeEach(() => setHelper(async () => { throw new Error('no helper') }))
   afterEach(() => setCalendarSelection(() => ({})))
 

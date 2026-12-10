@@ -40,12 +40,35 @@
 Var ModelsDir
 Var ModelsField
 
+; $0: a folder. $1: "1" when a file can be written in it. A folder that exists can still be closed to this person
+; (#290: one under Program Files), and the models would then never download.
+Function canWrite
+  CreateDirectory "$0"
+  ClearErrors
+  FileOpen $1 "$0\.yogurt-write-check" w
+  ${If} ${Errors}
+    StrCpy $1 "0"
+    Return
+  ${EndIf}
+  FileClose $1
+  Delete "$0\.yogurt-write-check"
+  StrCpy $1 "1"
+FunctionEnd
+
 Function modelsPageCreate
   ${If} ${Silent}
     Abort
   ${EndIf}
+  ; a folder chosen before (a reinstall keeps it) is asked again only when it can't be written
   ${If} ${FileExists} "$APPDATA\Yogurt\models-dir.txt"
-    Abort
+    FileOpen $2 "$APPDATA\Yogurt\models-dir.txt" r
+    FileReadWord $2 $0
+    FileReadUTF16LE $2 $0
+    FileClose $2
+    Call canWrite
+    ${If} $1 == "1"
+      Abort
+    ${EndIf}
   ${EndIf}
   ${If} ${FileExists} "$APPDATA\Yogurt\models\*.*"
     Abort
@@ -81,10 +104,12 @@ Function modelsPageLeave
   ${NSD_GetText} $ModelsField $ModelsDir
   ${If} $ModelsDir == ""
   ${OrIf} $ModelsDir == "$APPDATA\Yogurt\models"
+    Delete "$APPDATA\Yogurt\models-dir.txt"
     Return
   ${EndIf}
-  CreateDirectory "$ModelsDir"
-  ${IfNot} ${FileExists} "$ModelsDir\*.*"
+  StrCpy $0 "$ModelsDir"
+  Call canWrite
+  ${If} $1 != "1"
     MessageBox MB_ICONEXCLAMATION "Yogurt can't use that folder. Pick another one."
     Abort
   ${EndIf}

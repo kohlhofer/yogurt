@@ -10,8 +10,10 @@ describe('reading more through MCP', () => {
     expect(calls).toContainEqual(['ask', 'What happened to travel?', [{ kind: 'folder', id: f.id }, { kind: 'meeting', id: older.id }]])
   })
   it('ask says plainly when the notes model is not there yet, or a recording needs the room', async () => {
-    for (const unavailable of ['model', 'recording'] as const) {
-      const { mcp } = setup({ app: { ask: async () => ({ unavailable }) } })
+    // one Yogurt for both: a slow Windows runner took over 30 s to set up two
+    let unavailable: 'model' | 'recording' = 'model'
+    const { mcp } = setup({ app: { ask: async () => ({ unavailable }) } })
+    for (unavailable of ['model', 'recording'] as const) {
       const r = await call(mcp, 'ask', { question: 'Anything?' })
       expect(r).toMatchObject({ isError: true, text: expect.stringContaining(unavailable === 'model' ? 'still downloading' : 'recording') })
     }

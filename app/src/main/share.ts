@@ -1,11 +1,12 @@
 import { app, clipboard, ClipboardItem, dialog, ipcMain, ShareMenu, type BrowserWindow } from 'electron'
 import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { fileNameFor, toClipboard, toMarkdownFile, transcriptClipboard } from '../shared/exportNotes'
+import { fileNameFor, toClipboard, toMarkdownFile, transcriptClipboard, withHead } from '../shared/exportNotes'
 import type { Store } from './store'
 import { isFake } from './paths'
 import { t } from '../shared/i18n'
 import { projectWebsite } from '../shared/project'
+import { readClean } from '../shared/cleanRead'
 
 /** the notes on the side shown, falling back to the person's own when the enhanced ones are not there */
 function notesOf(store: Pick<Store, 'notes'>, id: string, side: unknown) {
@@ -17,7 +18,10 @@ function notesOf(store: Pick<Store, 'notes'>, id: string, side: unknown) {
  * Copy and export. The window only says which meeting and which side; the text is built here from what is saved,
  * and the file goes where the save dialog says, never to a path the window made up.
  */
-export function hookShare(d: { store: Pick<Store, 'meeting' | 'notes' | 'segments'>; window: () => BrowserWindow | undefined; includeRecordingCredit: () => boolean }) {
+export function hookShare(d: { store: Pick<Store, 'meeting' | 'notes' | 'segments'>; window: () => BrowserWindow | undefined; includeRecordingCredit: () => boolean
+  /** Clean is on: copies and files read like the transcript on screen */
+}) {
+  const transcript = (id: string) => { const lines = d.store.segments(id); return readClean(lines) }
   ipcMain.handle('share:app-link', (event, x: unknown, y: unknown) => {
     const win = d.window()
     if (process.platform !== 'darwin' || !win || win.isDestroyed() || win.webContents !== event.sender || event.senderFrame !== event.sender.mainFrame) return false
@@ -34,9 +38,10 @@ export function hookShare(d: { store: Pick<Store, 'meeting' | 'notes' | 'segment
   ipcMain.handle('share:copy', async (_e, id: unknown, what: unknown, side: unknown): Promise<'copied' | 'nothing' | 'failed'> => {
     if (typeof id !== 'string' || (what !== 'notes' && what !== 'transcript')) return 'nothing'
     const notes = what === 'notes' ? notesOf(d.store, id, side) : null
+    const meeting = d.store.meeting(id)
     const data = notes
-      ? toClipboard(notes.md, notes.summary && d.includeRecordingCredit())
-      : transcriptClipboard(d.store.segments(id))
+      ? toClipboard(notes.summary && meeting && notes.md.trim() ? withHead(meeting, notes.md) : notes.md, notes.summary && d.includeRecordingCredit())
+      : transcriptClipboard(transcript(id))
     if (!data.text.trim()) return 'nothing'
     try {
       await clipboard.write([new ClipboardItem({ 'text/plain': data.text, 'text/html': data.html })])
@@ -63,7 +68,7 @@ export function hookShare(d: { store: Pick<Store, 'meeting' | 'notes' | 'segment
       // Stage on the destination's filesystem: a failed write must not truncate an earlier export.
       staging = await mkdtemp(join(dirname(path), '.yogurt-export-'))
       const file = join(staging, 'notes.md')
-      await writeFile(file, toMarkdownFile(m, notesOf(d.store, m.id, side).md, d.store.segments(m.id), d.includeRecordingCredit()), 'utf8')
+      await writeFile(file, toMarkdownFile(m, notesOf(d.store, m.id, side).md, transcript(m.id), d.includeRecordingCredit()), 'utf8')
       await rename(file, path)
       return 'saved'
     } catch (err) {

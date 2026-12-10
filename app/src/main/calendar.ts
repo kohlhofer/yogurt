@@ -51,8 +51,28 @@ const realHelper: Helper = real.run
 export const killAllHelpers = () => real.killAll()
 
 let helper: Helper = realHelper
-/** tests and fake mode: talk to a stand-in instead of the Mac helper */
-export const setHelper = (h: Helper) => { helper = h }
+/**
+ * The Mac helper's calendar answers hold for a minute (#300): a helper started for every read, 4 to 8 times a minute,
+ * left macOS's power manager refusing every request after a day, so the displays would not wake. Asked on purpose
+ * (Settings, access just changed), status is read at once.
+ */
+const FRESH_MS = 60_000
+let statusReadAt = -Infinity
+const eventReads = new Map<string, { at: number; read: Promise<unknown> }>()
+let remember = true
+const forget = () => { statusReadAt = -Infinity; eventReads.clear() }
+/** tests and fake mode: talk to a stand-in instead of the Mac helper; fake mode changes its answers mid-run, so nothing is kept */
+export const setHelper = (h: Helper, o: { remember?: boolean } = {}) => { helper = h; remember = o.remember ?? true; forget() }
+/** the events between two times, from the helper or its answer of the last minute */
+function macEvents(args: string[]): Promise<unknown> {
+  const key = args.join(' '), had = eventReads.get(key), now = Date.now()
+  if (remember && had && now - had.at < FRESH_MS) return had.read
+  const read = helper(args)
+  eventReads.set(key, { at: now, read })
+  // a failed read is not kept
+  read.catch(() => { if (eventReads.get(key)?.read === read) eventReads.delete(key) })
+  return read
+}
 export const runHelper: Helper = (args) => helper(args)
 
 let status: CalendarStatus = 'notDetermined'
@@ -86,10 +106,13 @@ export const systemCalendarStatus = (): CalendarStatus => (links && !alongside ?
 /** with links alongside, a connected link is a calendar even while the Mac's own one isn't allowed */
 const overall = (mac: CalendarStatus): CalendarStatus => (links && mac !== 'granted' && links.status() === 'granted' ? 'granted' : mac)
 
-export async function refreshCalendarStatus(): Promise<CalendarStatus> {
+export async function refreshCalendarStatus(o: { fresh?: boolean } = {}): Promise<CalendarStatus> {
   if (links && !alongside) return status = links.status()
+  if (o.fresh) forget()
   if (!supported) macStatus = 'unsupported'
-  else try { macStatus = asStatus(await helper(['calendar-status'])) } catch { macStatus = 'error' }
+  else if (!remember || Date.now() - statusReadAt >= FRESH_MS || macStatus === 'error') {
+    try { macStatus = asStatus(await helper(['calendar-status'])); statusReadAt = Date.now() } catch { macStatus = 'error' }
+  }
   return status = overall(macStatus)
 }
 /** Asks once with the system's own prompt */
@@ -97,7 +120,7 @@ export async function requestCalendarAccess(): Promise<CalendarStatus> {
   // a link has no prompt: it is connected when one is pasted (Settings or the first run)
   if (links && !alongside) return status = links.status()
   if (!supported) macStatus = 'unsupported'
-  else try { macStatus = asStatus(await helper(['calendar-auth'])) } catch { macStatus = 'error' }
+  else try { macStatus = asStatus(await helper(['calendar-auth'])); forget(); statusReadAt = Date.now() } catch { macStatus = 'error' }
   return status = overall(macStatus)
 }
 
@@ -172,7 +195,7 @@ export async function upcoming(fromMs: number, toMs: number, keep?: 'link-event'
   }
   try {
     const fromMac = !links || (alongside && macStatus === 'granted')
-    const mac = fromMac ? await helper(['events', new Date(fromMs).toISOString(), new Date(toMs).toISOString(), ...(fullRange ? ['--full-range'] : [])]).catch(() => {
+    const mac = fromMac ? await macEvents(['events', new Date(fromMs).toISOString(), new Date(toMs).toISOString(), ...(fullRange ? ['--full-range'] : [])]).catch(() => {
       macStatus = 'error'
       status = overall(macStatus)
       return []

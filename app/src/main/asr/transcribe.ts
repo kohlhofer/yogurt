@@ -6,6 +6,7 @@ import { languageName } from './appleSpeech'
 import { tokens } from './echo'
 import { joinSaid, unspaced } from '../../shared/said'
 import { isPromptEcho, isSilenceGuess, isSubtitleCredit, withoutPromptLabel } from './hallucination'
+import { isPhantom, lineLevel } from './phantom'
 import { engineFor, garbageSignal, garbageWatch, GARBAGE_MIN_CLEAR_MS, judgeable, parakeetCovers, parakeetPasses, parakeetSegments, shortAndUnsure, type Engine, type ParakeetToken } from './parakeet'
 
 /** What a chunk turns into: lines on meeting time. The meeting and the speaker are added where they are saved. */
@@ -192,7 +193,7 @@ function linesOf(c: Chunk, segments: Heard[], prompt: string): Line[] {
   return lines
 }
 
-export type ParakeetReading = { lines: Line[]; text: string; /** it reads like a language Parakeet doesn't know (asr/parakeet.ts garbageSignal) */ flagged: boolean; meanLogprob: number | null; tokensPerSecond: number }
+export type ParakeetReading = { lines: Line[]; text: string; /** the server's own text: spaced right around numbers, which the tokens can lose ("at10") */ said: string; /** it reads like a language Parakeet doesn't know (asr/parakeet.ts garbageSignal) */ flagged: boolean; meanLogprob: number | null; tokensPerSecond: number }
 
 /**
  * Sends a chunk to parakeet-server and makes lines of its tokens: the same shape whisper's lines have (times on meeting
@@ -202,15 +203,17 @@ export type ParakeetReading = { lines: Line[]; text: string; /** it reads like a
 export function createParakeetReader(t: Target, o: { signal?: AbortSignal; fetchFn?: typeof fetch } = {}): (c: Chunk, opt?: { partial?: boolean }) => Promise<ParakeetReading> {
   return async (c, opt) => {
     const tokens: ParakeetToken[] = []
+    const said: string[] = []
     for (const pass of parakeetPasses(c.samples)) {
-      const body = (await post(t, pass.samples, {}, { ...o, timed: !opt?.partial, name: 'parakeet-server' })) as { tokens?: ParakeetToken[] }
+      const body = (await post(t, pass.samples, {}, { ...o, timed: !opt?.partial, name: 'parakeet-server' })) as { tokens?: ParakeetToken[]; text?: string }
+      said.push(String(body.text ?? ''))
       const at = pass.offset / 16000
       for (const k of body.tokens ?? []) tokens.push({ text: String(k.text ?? ''), start: at + Number(k.start), end: at + Number(k.end), logprob: Number(k.logprob) })
     }
     const lines = linesOf(c, parakeetSegments(tokens), '')
     // tokens a second of clear speech where that is known: a chunk is cut at pauses of 1 s, so a slow talker's shorter pauses are in it
     const spoken = (c.clearMs ?? 0) >= GARBAGE_MIN_CLEAR_MS ? c.clearMs! / 1000 : c.samples.length / 16000
-    return { lines, text: joinSaid(lines.map((l) => l.text)), ...garbageSignal(tokens, spoken) }
+    return { lines, text: joinSaid(lines.map((l) => l.text)), said: joinSaid(said), ...garbageSignal(tokens, spoken) }
   }
 }
 
@@ -308,7 +311,11 @@ export function createTranscriber(o: Opts): Transcribe {
     if (c.track !== 'them' || !p.text.trim() || !shortAndUnsure(c, p.meanLogprob)) return p
     try {
       const r = await call(c, language, false, false)
-      console.info(`ASR ${c.track}: Parakeet is unsure of a short sound (mean log-probability ${p.meanLogprob!.toFixed(2)}, ${Math.round(c.samples.length / 16)} ms): whisper ${r.text.trim() ? 'reads it' : 'hears no speech in it, so it gets no line'}`)
+      // whisper's own made-up lines on a short sound: a stock line where Parakeet heard other words (asr/phantom.ts)
+      const levels = c.levels, heard = r.lines.length
+      if (levels) r.lines = r.lines.filter((l) => !isPhantom({ text: l.text, level: lineLevel(levels, c.startMs, l.startMs, l.endMs), language, otherReading: p.text }))
+      r.text = joinSaid(r.lines.map((l) => l.text))
+      console.info(`ASR ${c.track}: Parakeet is unsure of a short sound (mean log-probability ${p.meanLogprob!.toFixed(2)}, ${Math.round(c.samples.length / 16)} ms): whisper ${r.text.trim() ? 'reads it' : heard ? 'writes only a made-up line, so it gets no line' : 'hears no speech in it, so it gets no line'}`)
       return { ...p, lines: r.lines, text: r.text }
     } catch (error) {
       o.signal?.throwIfAborted()
@@ -339,7 +346,7 @@ export function createTranscriber(o: Opts): Transcribe {
     return gaveUp
   }
 
-  return async (c, opt) => {
+  const read: Transcribe = async (c, opt) => {
     const forced = o.language?.()
     if (forced) {
       if (route(c.track, forced) === 'parakeet') {
@@ -427,6 +434,20 @@ export function createTranscriber(o: Opts): Transcribe {
       if (!pk || e.ms >= PARAKEET_LOCK_MS) { locked[c.track] = r.language; delete evidence[c.track]; lockedOn(c.track, r.language) }
     }
     return r.lines
+  }
+
+  /**
+   * A short line on the other side with no speech under it was made up by the model (asr/phantom.ts): it goes, so nobody
+   * is given words they never said. Not the mic: in a room the person's own quiet lines are real.
+   */
+  return async (c, opt) => {
+    const lines = await read(c, opt)
+    const levels = c.levels
+    if (c.track !== 'them' || !levels) return lines
+    const language = o.language?.() ?? locked[c.track] ?? evidence[c.track]?.language
+    const kept = lines.filter((l) => !isPhantom({ text: l.text, level: lineLevel(levels, c.startMs, l.startMs, l.endMs), language }))
+    if (!opt?.partial && kept.length < lines.length) console.info(`ASR ${c.track}: ${lines.length - kept.length} short line(s) with no speech under them dropped`)
+    return kept
   }
 
   /** a track is locked on a language: with Parakeet, that says who reads it from here on */

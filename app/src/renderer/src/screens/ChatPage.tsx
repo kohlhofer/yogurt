@@ -1,8 +1,9 @@
+import { BackButton } from '../components/BackButton'
 import { InlineError } from '../components/InlineError'
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Popover } from '@base-ui/react/popover'
-import { ArrowLeft, Clock } from '../components/Icons'
+import { Clock } from '../components/Icons'
 import type { ConversationSummary, ConversationView, LibrarySource } from '../../../shared/types'
 import { askHomeConversation, recentHistory } from '../../../shared/askPresentation'
 import { t, language } from '../../../shared/i18n'
@@ -81,7 +82,7 @@ export function ChatPage({ id, go, openSource }: { id: string | null; go: (route
   return <div ref={page} data-testid="chat-page" className={`chat-page ask-page${id ? ' ask-full-thread' : ' ask-home'}`}>
     {!id && <StartRecording />}
     <div className="ask-page-toolbar">
-      {id && <button className="ghost-btn ask-back" onClick={back}><ArrowLeft size={14} aria-hidden="true" />{t('Ask')}</button>}
+      {id && <BackButton label={t('Ask')} onClick={back} />}
       <Popover.Root open={recent} onOpenChange={next => { setRecent(next); if (!next) setShowAll(false) }}>
         <Popover.Trigger ref={recentButton} data-testid="chat-recent" className="ghost-btn"><Clock size={14} aria-hidden="true" />{t('Recent')}</Popover.Trigger>
         <Popover.Portal>

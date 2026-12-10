@@ -51,7 +51,8 @@ export function voiceOfLines(lines: NamedLine[], turns: VoiceTurn[]): Map<number
 
 /** The names to give the lines that have none: [{ id, speaker }] */
 export function nameVoices(lines: NamedLine[], turns: VoiceTurn[], voices: number, o: { /** a line with no name yet (the mic's lines in a room: as recorded) */ open?: (speaker: string | null) => boolean
-  /** a meeting told apart before: only lines with no name get one, the one most of their voice's named lines have. No new numbers, nothing renamed */ fill?: boolean } = {}): Array<{ id: number; speaker: string }> {
+  /** a meeting told apart before: only lines with no name get one, the one most of their voice's named lines have. No new numbers, nothing renamed */ fill?: boolean
+  /** names for voices from the call app's other readings (who was unmuted, voices/unmuted.ts), used where lines name none */ known?: Map<number, string> } = {}): Array<{ id: number; speaker: string }> {
   const blank = o.open ?? unnamed
   const voiceOf = voiceOfLines(lines, turns)
   const open = lines.filter(l => blank(l.speaker) && voiceOf.get(l.id) != null)
@@ -68,6 +69,10 @@ export function nameVoices(lines: NamedLine[], turns: VoiceTurn[], voices: numbe
   }
   const nameOf = new Map<number, string>()
   for (const [v, m] of said) { const name = o.fill ? [...m].sort((a, b) => b[1] - a[1])[0][0] : carried(m); if (name) nameOf.set(v, name) }
+  // a name another voice has already, or two voices would take, is no one's
+  const taken = new Set(nameOf.values()), count = new Map<string, number>()
+  for (const n of o.known?.values() ?? []) count.set(n, (count.get(n) ?? 0) + 1)
+  for (const [v, n] of o.known ?? []) if (!nameOf.has(v) && !taken.has(n) && count.get(n) === 1) nameOf.set(v, n)
 
   const heard = [...new Set(open.map(l => voiceOf.get(l.id)!))]
   const left = heard.filter(v => !nameOf.has(v))

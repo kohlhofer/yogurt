@@ -17,6 +17,8 @@ export type CallSample = {
   ok?: boolean
   /** the most people the app showed in the last minute: a stage showing two of a bigger call is no call of two */
   most?: number
+  /** who the app showed unmuted (Zoom), for naming voices after the meeting */
+  unmuted?: string[]
 }
 
 /** a reading stands until the next one, but never longer than this: a stuck app never keeps naming someone */

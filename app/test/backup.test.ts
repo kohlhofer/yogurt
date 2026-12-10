@@ -248,6 +248,14 @@ describe('backup file', { timeout: 60_000 }, () => {
     expect(await importBackup({ db: restored.db, meetingsDir: tmp(), zip: out })).toEqual({ ok: true, added: 0, skipped: 1 })
   })
 
+  it.each(['pill', 'notch', 'off'] as const)('round-trips the %s indicator and gives older readers the matching visibility', async recordingIndicator => {
+    const out = join(tmp(), 'backup.zip')
+    await exportBackup({ db: fresh().db, meetingsDir: tmp(), out, appVersion: '1', recordingIndicator })
+    expect(await importBackup({ db: fresh().db, meetingsDir: tmp(), zip: out })).toMatchObject({
+      ok: true, recordingIndicator, showRecordingPill: recordingIndicator !== 'off',
+    })
+  })
+
   it.each([false, true])('keeps an existing backup and the original export error even if cleanup fails: %s', async (cleanupFails) => {
     const s = fresh(), dest = tmp(), out = join(dest, 'Yogurt backup.zip')
     fill(s, 'New meeting', 'new')
